@@ -52,8 +52,15 @@ internal class BackgroundUpdateWorker(context: Context, parameters: WorkerParame
                 channel = channel,
                 openConnection = network::openConnection,
                 clientId = checkNotNull(StableClientId.get(applicationContext)) { "Update client ID unavailable" },
+                securityEvidence = BuildIntegrity.evidence(applicationContext),
+                mockResponse = { UpdateSecurityMock.response(applicationContext) },
             )
             UpdateAvailability.recordAttempt(applicationContext, now)
+            result.securityNotice?.let { notice ->
+                if (UpdateSecurityNoticeStore.shouldShow(applicationContext, notice, installedVersionCode, now)) {
+                    UpdateSecurityNoticeStore.savePending(applicationContext, notice)
+                }
+            }
             when (result) {
                 is UpdateLookupResult.Available -> {
                     UpdateAvailability.save(applicationContext, result.release, channel)
@@ -63,13 +70,21 @@ internal class BackgroundUpdateWorker(context: Context, parameters: WorkerParame
                         "found ${result.release.tagName} (${channel.apiName})",
                     )
                 }
-                UpdateLookupResult.UpToDate -> {
+                is UpdateLookupResult.UpToDate -> {
                     UpdateAvailability.clear(applicationContext)
                     UpdateAvailability.recordResult(applicationContext, now, "up to date (${channel.apiName})")
                 }
-                UpdateLookupResult.ChannelUnavailable -> {
+                is UpdateLookupResult.ChannelUnavailable -> {
                     UpdateAvailability.clear(applicationContext)
                     UpdateAvailability.recordResult(applicationContext, now, "${channel.apiName} unavailable")
+                }
+                is UpdateLookupResult.Blocked -> {
+                    UpdateAvailability.clear(applicationContext)
+                    UpdateAvailability.recordResult(
+                        applicationContext,
+                        now,
+                        "blocked by security (${result.securityNotice?.id ?: "no-notice"})",
+                    )
                 }
             }
             Result.success()
