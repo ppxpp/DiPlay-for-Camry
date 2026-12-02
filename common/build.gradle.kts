@@ -1,3 +1,5 @@
+import javax.inject.Inject
+
 plugins {
     id("com.android.library")
     alias(libs.plugins.kotlin.compose)
@@ -79,4 +81,27 @@ dependencies {
     testImplementation("org.robolectric:robolectric:4.17")
     testImplementation("org.mockito:mockito-core:5.20.0")
     testImplementation(libs.jmdns)
+}
+
+abstract class BuildCamryFieldTestAssets @Inject constructor(
+    private val execOperations: org.gradle.process.ExecOperations,
+) : DefaultTask() {
+    @get:InputFile abstract val script: RegularFileProperty
+    @get:InputFile abstract val nativeSource: RegularFileProperty
+    @get:OutputDirectory abstract val outputDirectory: DirectoryProperty
+
+    @TaskAction fun build() {
+        execOperations.exec {
+            commandLine("bash", script.get().asFile.absolutePath, outputDirectory.get().asFile.absolutePath)
+        }
+    }
+}
+
+val buildCamryFieldTestAssets by tasks.registering(BuildCamryFieldTestAssets::class) {
+    script.set(rootProject.layout.projectDirectory.file("bluetooth-probe/scripts/build-iap-auth-chip.sh"))
+    nativeSource.set(rootProject.layout.projectDirectory.file("bluetooth-probe/src/main/cpp/iap_auth_chip.c"))
+    outputDirectory.set(layout.buildDirectory.dir("generated/camry-field-test-assets"))
+}
+androidComponents.onVariants(androidComponents.selector().withBuildType("debug")) { variant ->
+    variant.sources.assets?.addGeneratedSourceDirectory(buildCamryFieldTestAssets, BuildCamryFieldTestAssets::outputDirectory)
 }

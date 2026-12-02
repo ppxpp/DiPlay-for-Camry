@@ -8,13 +8,13 @@ android {
     ndkVersion = "28.2.13676358"
     externalNativeBuild { cmake { path = file("src/main/cpp/CMakeLists.txt"); version = "3.10.2" } }
     defaultConfig {
-        // 车机的安装白名单只放行少量包名（如 com.tencent.mm）；
-        // 其他包名 adb install 会报 INSTALL_FAILED_VERIFICATION_FAILURE: app is not in the whitelist。
-        // 探针沿用白名单包名以便在目标车机安装；报告中的 UID 与包名按实测记录。
-        applicationId = providers.gradleProperty("probeApplicationId").orElse("com.tencent.wecarflow").get()
+        // 探针固定使用 DiPlay 的包名（与 mobile 模块同签名安装）：测试车机无 DiPlay 本体，
+        // 探针即车机上唯一的 CarPlay 测试应用；root 会话、热点动作授权均以该包名为属主。
+        // 注意：严禁顶用 com.tencent.wecarflow（车机自带的腾讯爱趣听应用，误装会覆盖原厂应用）。
+        applicationId = providers.gradleProperty("probeApplicationId").orElse("com.gtmc.app.fengyunyx.b819").get()
         minSdk = 23
         targetSdk = providers.gradleProperty("probeTargetSdk").orElse("23").get().toInt()
-        versionCode = 15
+        versionCode = providers.gradleProperty("probeVersionCode").orElse("15").get().toInt()
         versionName = "0.9.0-pioneer-callback-repair"
         multiDexEnabled = true
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
@@ -31,6 +31,7 @@ android {
 dependencies {
     implementation(project(":shared"))
     implementation(project(":pioneer-adapter"))
+    compileOnly(project(":pioneer-ceam-stubs"))
     implementation("androidx.multidex:multidex:2.0.1")
     implementation("androidx.core:core:1.13.1")
     coreLibraryDesugaring(libs.desugar.jdk.libs)
