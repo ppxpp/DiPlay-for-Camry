@@ -691,6 +691,8 @@
     <string name="song_on_hud_description">無導航指引時顯示手機提供的歌曲名稱或歌詞，導航方向和道路名稱優先。</string>
     <string name="hotspot_network_not_ready">熱點網路未就緒</string>
     <string name="first_tcp_timeout">等待 iPhone 接入 CarPlay 超時</string>
+    <string name="airplay_session_timeout">建立 CarPlay 工作階段逾時</string>
+    <string name="airplay_first_frame_timeout">等待 CarPlay 畫面逾時</string>
     <string name="wireless_startup_retries_exhausted">自動再試一次已停止，請檢查連線後手動再試一次。</string>
     <string name="retry_carplay_connection">重新連線</string>
     <string name="auto_grant_confirm_msg">尚未確認 ADB 授權。如果車機顯示「允許 USB 偵錯？」提示，請允許。\n\n請勾選「一律允許」並點選「確定」，再按一次此按鈕以完成設定。</string>
@@ -1031,7 +1033,7 @@
     <string name="disclaimer_page4_l1">繼續即表示同意傳送使用統計與當機資料。我們不會上傳位置軌跡、個人身分資訊、車機編碼或車輛資訊。</string>
     <string name="disclaimer_page4_l2">可隨時在「設定 · 診斷」中關閉；重新啟動應用程式後完全停止。</string>
     <string name="home_build_basis">（基於DiPlay%1$s版本構建）</string>
-    <string name="home_license_notice">本軟體開源免費 · 僅供學習交流 · 請勿轉售商用 · 請勿在駕駛時使用 · 請自行評估並承擔使用風險</string>
+    <string name="home_license_notice">本軟體免費使用。閒魚、抖音、小紅書等平台的付費二次販售均非官方渠道，請勿付款；來源不明的版本可能存在隱私洩露風險，請謹慎使用並自行承擔風險。</string>
     <string name="diagnostic_same_wifi_required">重要：手機和車機必須連接同一個 Wi-Fi！使用車機熱點時，請先讓手機連接車機熱點，再掃碼下載。</string>
 
     <!-- Feedback -->

@@ -748,6 +748,8 @@
     <string name="song_on_hud_description">Show the title or lyrics supplied by the phone while no navigation guidance is active. Navigation directions and road names take priority.</string>
     <string name="hotspot_network_not_ready">Hotspot network is not ready</string>
     <string name="first_tcp_timeout">The iPhone did not connect to CarPlay in time</string>
+    <string name="airplay_session_timeout">CarPlay session setup timed out</string>
+    <string name="airplay_first_frame_timeout">The CarPlay display did not start in time</string>
     <string name="wireless_startup_retries_exhausted">Automatic retries stopped. Check the connection and retry manually.</string>
     <string name="retry_carplay_connection">Retry connection</string>
     <string name="carplay_dock">CarPlay dock</string>
@@ -1075,7 +1077,7 @@
     <string name="disclaimer_page4_l1">Continuing agrees to send usage and crash data. We never upload location or routes, personal identity, head-unit codes or vehicle information.</string>
     <string name="disclaimer_page4_l2">You can turn it off in Settings · Diagnostics; sessions and crash uploads stop after the app restarts.</string>
     <string name="home_build_basis">(Built on DiPlay %1$s)</string>
-    <string name="home_license_notice">Open source and free · For learning and exchange only · No resale or commercial use · Do not use while driving · Please assess and accept the risks before use</string>
+    <string name="home_license_notice">Free to use. Paid resale on platforms such as Xianyu, Douyin, and Xiaohongshu is not an official channel. Unknown-source builds may leak private data. Use with caution and assume the risk yourself.</string>
     <string name="diagnostic_same_wifi_required">Important: Your phone and head unit must be connected to the same Wi-Fi network. If using the car hotspot, connect your phone to it before scanning.</string>
 
     <!-- Feedback -->

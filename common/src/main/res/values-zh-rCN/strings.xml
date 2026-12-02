@@ -709,6 +709,8 @@
     <string name="song_on_hud_description">无导航指引时显示手机提供的曲名或歌词，导航方向和道路名称优先。</string>
     <string name="hotspot_network_not_ready">热点网络未就绪</string>
     <string name="first_tcp_timeout">等待 iPhone 接入 CarPlay 超时</string>
+    <string name="airplay_session_timeout">建立 CarPlay 会话超时</string>
+    <string name="airplay_first_frame_timeout">等待 CarPlay 画面超时</string>
     <string name="wireless_startup_retries_exhausted">自动重试已停止，请检查连接后手动重试。</string>
     <string name="retry_carplay_connection">重新连接</string>
     <string name="carplay_dock">CarPlay 程序栏</string>
@@ -1030,7 +1032,7 @@
     <string name="disclaimer_page4_l1">继续即表示同意发送使用统计与崩溃数据。我们不会上传位置轨迹、个人身份信息、车机编码或车辆信息。</string>
     <string name="disclaimer_page4_l2">可随时在「设置 · 诊断」中关闭；重启应用后完全停止。</string>
     <string name="home_build_basis">（基于DiPlay%1$s版本构建）</string>
-    <string name="home_license_notice">本软件开源免费 · 仅供学习交流 · 请勿转售商用 · 请勿在驾驶时使用 · 请自行评估并承担使用风险</string>
+    <string name="home_license_notice">本软件免费使用。闲鱼、抖音、小红书等平台的付费二次售卖均非官方渠道，请勿付款；来源不明的版本可能存在隐私泄露风险，请谨慎使用并自行承担风险。</string>
     <string name="diagnostic_same_wifi_required">重要：手机和车机必须连接同一个 Wi-Fi！使用车机热点时，请先让手机连接车机热点，再扫码下载。</string>
 
     <!-- Feedback -->

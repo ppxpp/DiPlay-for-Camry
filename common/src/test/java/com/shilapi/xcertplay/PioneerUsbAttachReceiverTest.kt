@@ -51,6 +51,7 @@ class PioneerUsbAttachReceiverTest {
     @Test fun receiverStartsExistingHostWithoutUsbPermissionButRejectsStaleOrOtherDevices() {
         pioneer()
         PioneerUsbLaunchPolicy.rootReady(app)
+        DiPlayPreferences.saveAutoConnect(app, true)
         val usb = app.getSystemService(UsbManager::class.java)
         val phone = device(0x05ac, "/dev/bus/usb/001/002")
         val broadcast = Intent(UsbManager.ACTION_USB_DEVICE_ATTACHED).putExtra(UsbManager.EXTRA_DEVICE, phone)
@@ -69,6 +70,18 @@ class PioneerUsbAttachReceiverTest {
         assertNull(shadowOf(app).nextStartedActivity)
         shadowOf(usb).removeUsbDevice(phone)
         entry.onReceive(app, broadcast)
+        assertNull(shadowOf(app).nextStartedActivity)
+    }
+
+    @Test fun receiverSkipsLaunchWhenAutoConnectIsDisabled() {
+        pioneer()
+        PioneerUsbLaunchPolicy.rootReady(app)
+        DiPlayPreferences.saveAutoConnect(app, false)
+        val usb = app.getSystemService(UsbManager::class.java)
+        val phone = device(0x05ac, "/dev/bus/usb/001/002")
+        shadowOf(usb).addOrUpdateUsbDevice(phone, false)
+        val entry = PioneerUsbAttachReceiver()
+        entry.onReceive(app, Intent(UsbManager.ACTION_USB_DEVICE_ATTACHED).putExtra(UsbManager.EXTRA_DEVICE, phone))
         assertNull(shadowOf(app).nextStartedActivity)
     }
 

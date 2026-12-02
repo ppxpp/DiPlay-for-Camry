@@ -13,6 +13,10 @@ import com.shilapi.xcertplay.pioneer.PioneerUsbLaunchPolicy
 class PioneerUsbAttachReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != UsbManager.ACTION_USB_DEVICE_ATTACHED || !PioneerUsbLaunchPolicy.enabled(context)) return
+        if (!DiPlayPreferences.autoConnect(context)) {
+            PioneerDebugRuntime.log(context, "USB_LAUNCH_POLICY skipped while auto-connect is disabled")
+            return
+        }
         val attached = IntentCompat.getParcelableExtra(intent, UsbManager.EXTRA_DEVICE, UsbDevice::class.java) ?: return
         if (attached.vendorId != 0x05ac) return
         val live = context.getSystemService(UsbManager::class.java)?.deviceList?.get(attached.deviceName) ?: return

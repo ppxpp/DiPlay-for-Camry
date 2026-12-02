@@ -247,6 +247,7 @@ class CarPlayHostActivity : ComponentActivity() {
     private var startupFailureGeneration = -1
     private lateinit var airPlayIdentity: AirPlayIdentity
     private var languagePreferenceAtCreate = AppLocale.SYSTEM
+    private var skipUsbAutoStart = false
 
     override fun attachBaseContext(newBase: Context) {
         super.attachBaseContext(AppLocale.wrap(newBase))
@@ -308,6 +309,7 @@ class CarPlayHostActivity : ComponentActivity() {
         manualHotspotInterface = manualHotspotInterface,
         existingWifiSsid = existingWifiSsid,
         existingWifiPassphrase = existingWifiPassphrase,
+        reconcileCamryBootHotspot = wirelessEnabled && BootReceiver.consumeBootHotspotCheck(),
         locationReportingEnabled = locationReportingEnabled,
         availableCurrentMilliAmps = AirPlayPersistence.loadUsbChargingCurrent(this).milliAmps,
     )
@@ -351,7 +353,7 @@ class CarPlayHostActivity : ComponentActivity() {
             microphoneAvailable = granted
             microphonePermissionResolved = true
             appendLog(if (granted) "Microphone permission granted" else "Microphone permission denied")
-            requestStartupPrerequisites()
+            if (!skipUsbAutoStart) requestStartupPrerequisites()
         }
     private val locationPermission =
         registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { grants ->
@@ -930,6 +932,11 @@ class CarPlayHostActivity : ComponentActivity() {
         }
         com.shilapi.xcertplay.pioneer.PioneerDebugRuntime.log(this, "UI_STARTUP host create")
         PioneerDebugIntegration.ensure(this)
+        if (AirPlayPersistence.loadWirelessEnabled(this) &&
+            com.shilapi.xcertplay.vehicle.adapters.pioneer.wireless.PioneerVehicleWireless.supported()) {
+            // The hotspot request needs the shared root service; boot it while the UI is still starting.
+            com.shilapi.xcertplay.pioneer.PioneerRootSession.start(applicationContext)
+        }
         com.shilapi.xcertplay.pioneer.CamryDayNight.start()
         NavigationWidgetUpdater.attach(applicationContext)
         CarPlayCallKeys.install(applicationContext)
@@ -1041,10 +1048,11 @@ class CarPlayHostActivity : ComponentActivity() {
         microphoneAvailable =
             checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         microphonePermissionResolved = microphoneAvailable
+        skipUsbAutoStart = isIphoneUsbAttachment(intent) && !DiPlayPreferences.autoConnect(this)
         if (reusedBackgroundSession) {
             updateDebugOverlays()
         } else if (microphonePermissionResolved) {
-            requestStartupPrerequisites()
+            if (!skipUsbAutoStart) requestStartupPrerequisites()
         } else {
             microphonePermission.launch(Manifest.permission.RECORD_AUDIO)
         }
@@ -1315,6 +1323,10 @@ class CarPlayHostActivity : ComponentActivity() {
         setIntent(intent)
         com.shilapi.xcertplay.pioneer.PioneerDebugRuntime.log(this, "UI_ROUTE host new-intent action=${intent.action} controller=${controller != null}")
         if (isIphoneUsbAttachment(intent)) {
+            if (!DiPlayPreferences.autoConnect(this)) {
+                com.shilapi.xcertplay.pioneer.PioneerDebugRuntime.log(this, "UI_ROUTE host ignored USB attach while auto-connect is disabled")
+                return
+            }
             if (wirelessEnabled) {
                 if (menuOpen) cancelSettingsEdits()
                 AirPlayPersistence.saveWirelessEnabled(this, false)
@@ -7486,7 +7498,10 @@ class CarPlayHostActivity : ComponentActivity() {
         CarPlayStatus.ControlEnded -> res.getString(R.string.carplay_control_window_ended)
         is CarPlayStatus.Failed -> when (startupFailure) {
             WirelessStartupFailure.HOTSPOT_NOT_READY -> res.getString(R.string.hotspot_network_not_ready)
+            WirelessStartupFailure.HOTSPOT_BAND_CONFLICT -> res.getString(R.string.connection_help_camry_hotspot_band_conflict)
             WirelessStartupFailure.FIRST_TCP_TIMEOUT -> res.getString(R.string.first_tcp_timeout)
+            WirelessStartupFailure.AIRPLAY_SESSION_TIMEOUT -> res.getString(R.string.airplay_session_timeout)
+            WirelessStartupFailure.AIRPLAY_FIRST_FRAME_TIMEOUT -> res.getString(R.string.airplay_first_frame_timeout)
             WirelessStartupFailure.WIFI_DIRECT_BESIDE_HOTSPOT -> res.getString(R.string.wifi_direct_refused_beside_hotspot)
             else -> res.getString(R.string.status_failed, message)
         }
@@ -7581,6 +7596,7 @@ internal object CarPlayBackgroundSession {
     fun markHost(activity: CarPlayHostActivity) { hostActivity = java.lang.ref.WeakReference(activity) }
     fun clearHost(activity: CarPlayHostActivity) { if (hostActivity?.get() === activity) hostActivity = null }
     fun hasHost(): Boolean = hostActivity?.get()?.let { !it.isFinishing && !it.isDestroyed } == true
+    fun hasProjection(): Boolean = hasHost() || hasSession()
     @Volatile var active = false
     @Volatile var callPopupReady = false
     private var stopAction: (((() -> Unit)) -> Unit)? = null
