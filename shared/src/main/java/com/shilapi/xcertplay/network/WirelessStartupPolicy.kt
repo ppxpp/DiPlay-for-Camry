@@ -12,7 +12,8 @@ object WirelessStartupPolicy {
 }
 
 enum class WirelessStartupFailure {
-    HOTSPOT_NOT_READY, FIRST_TCP_TIMEOUT, HOTSPOT_CONFIGURATION,
+    HOTSPOT_NOT_READY, FIRST_TCP_TIMEOUT, HOTSPOT_CONFIGURATION, HOTSPOT_BAND_CONFLICT,
+    AIRPLAY_SESSION_TIMEOUT, AIRPLAY_FIRST_FRAME_TIMEOUT,
 
     /** The head unit's Android Bluetooth accepts connections that reach no phone. */
     BLUETOOTH_UNUSABLE,
@@ -23,7 +24,7 @@ enum class WirelessStartupFailure {
     WIFI_DIRECT_BESIDE_HOTSPOT;
 
     /** False when no further attempt can change what went wrong. */
-    val retryable: Boolean get() = this != HOTSPOT_CONFIGURATION && this != BLUETOOTH_UNUSABLE &&
+    val retryable: Boolean get() = this != HOTSPOT_CONFIGURATION && this != HOTSPOT_BAND_CONFLICT && this != BLUETOOTH_UNUSABLE &&
         this != WIFI_DIRECT_BESIDE_HOTSPOT && this != BLUETOOTH_NOT_CONNECTED &&
         this != BLUETOOTH_CONFIGURATION_CONFLICT
 }

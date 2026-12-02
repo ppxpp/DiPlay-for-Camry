@@ -30,6 +30,7 @@ object PioneerVehicleWireless {
         // Register before querying, and remain passive until the OEM has connected
         // the selected phone. Broadcasts only wake the read-only snapshot query.
         val snapshot=PioneerBluetoothSnapshot(log)
+        val bluetoothDeadline = android.os.SystemClock.elapsedRealtime() + PioneerBluetoothWait.TIMEOUT_MILLIS
         var selectedAddress: String?=null
         var firstRead=true
         fun awaitOemConnection() {
@@ -37,7 +38,7 @@ object PioneerVehicleWireless {
                 selectedAddress=snapshot.connectedAddress(target)
                 if(firstRead) { firstRead=false;runCatching { initialState(selectedAddress!=null) } }
                 selectedAddress!=null
-            },cancelled::get,waiting,log)
+            },cancelled::get,waiting,log,deadlineMillis=bluetoothDeadline)
         }
         awaitOemConnection()
         // A journal is not permission to interfere with boot auto-connect. Restore
@@ -67,6 +68,21 @@ object PioneerVehicleWireless {
             // Actual disconnect is performed by prepareBaseline, after all ownership checks.
         }
     }
+    internal fun localBluetoothAddress(): String {
+        check(supported()) { "Camry adaptation is disabled" }
+        val adapter = PioneerAdapter().apply { initialize() }
+        return requireLocalAddress(adapter)
+    }
+
+    private fun requireLocalAddress(adapter: PioneerAdapter): String {
+        val address = (adapter.query("getAddress") as? String).orEmpty()
+        check(address.matches(Regex("(?i)[0-9a-f]{2}(:[0-9a-f]{2}){5}")) &&
+            address != "02:00:00:00:00:00" && address != "00:00:00:00:00:00") {
+            "Invalid vehicle Bluetooth address"
+        }
+        return address
+    }
+
     private val lock=Any()
     private val leases=RetryableLeaseOwner<Connection>()
     fun connect(context: Context, target: String?, cancelled: AtomicBoolean, log: (String) -> Unit): Connection = synchronized(lock) {
@@ -84,9 +100,7 @@ object PioneerVehicleWireless {
         checkNotNull(device) { "Select an iPhone paired in the original vehicle Bluetooth settings" }
         PioneerBluetoothLink.requireConnected(adapter,device)
         val connection=PioneerSerialConnection(context,adapter,cancelled,log,device)
-        val lease=Connection(connection,(adapter.query("getAddress") as? String).orEmpty(),device.address,log)
-        check(lease.bluetoothAddress.matches(Regex("(?i)[0-9a-f]{2}(:[0-9a-f]{2}){5}")) &&
-            lease.bluetoothAddress!="02:00:00:00:00:00" && lease.bluetoothAddress!="00:00:00:00:00:00") { "Invalid vehicle Bluetooth address" }
+        val lease=Connection(connection,requireLocalAddress(adapter),device.address,log)
         leases.claim(lease)
         try { lease.attach(connection.connect());lease }
         catch(failure: Throwable) {

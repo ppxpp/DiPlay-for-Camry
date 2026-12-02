@@ -233,7 +233,9 @@ static int set_band(void) {
 }
 int main(int argc, char **argv) {
     start_ms = millis();
-    if (argc != 4 || getuid() != 0 || sizeof(void *) != 4) return 2;
+    if ((argc != 4 && argc != 5) || getuid() != 0 || sizeof(void *) != 4) return 2;
+    unsigned wait_ms=pioneer_ap_gate_wait_ms(argc==5 ? argv[4] : NULL);
+    if (!wait_ms) return 2;
     char *end;
     long owner = strtol(argv[3], &end, 10);
     if (*end || owner < 10000 || owner > INT_MAX) return 2;
@@ -247,7 +249,7 @@ int main(int argc, char **argv) {
     sigemptyset(&stop_signals);
     sigaddset(&stop_signals,SIGCHLD);
     if(sigprocmask(SIG_BLOCK,&stop_signals,NULL)) return finish("SIGNAL_MASK_FAILED",1);
-    alarm(20);
+    alarm(wait_ms/1000+5);
     if (cancelled()) return finish("CANCELLED", 1);
     tid = wifi_thread();
     if (tid <= 1) return finish("THREAD_NOT_VERIFIED", 1);
@@ -262,7 +264,7 @@ int main(int argc, char **argv) {
     if (ptrace(PTRACE_SYSCALL, tid, 0, 0)) return finish("RESUME_FAILED", 1);
     stopped = 0; report("ARMED");
     struct pioneer_ap_gate_barrier gate = {0};
-    uint64_t deadline = millis() + 15000;
+    uint64_t deadline = millis() + wait_ms;
     while (!cancelled() && millis() < deadline) {
         if (!wait_stop(deadline, &status, 1)) break;
         int signal = WSTOPSIG(status);

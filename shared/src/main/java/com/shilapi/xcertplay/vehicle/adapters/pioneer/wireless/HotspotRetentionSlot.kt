@@ -11,23 +11,36 @@ internal class HotspotRetentionSlot<T>(private val now: () -> Long,
         if(now()>=entry.deadline) { close(entry.value);return null }
         return entry.value
     }
-    @Synchronized fun retain(value: T, seconds: Int) {
+    @Synchronized fun retain(value: T, seconds: Int, keep: Boolean = false) {
         clear()
-        if(seconds<=0) { close(value);return }
+        if(!keep && seconds<=0) { close(value);return }
         val start=now()
-        val entry=Idle(value,start,start+seconds.coerceAtMost(60)*1000L)
+        val entry=Idle(value,start,if(keep) Long.MAX_VALUE else start+seconds.coerceAtMost(60)*1000L)
         idle=entry
-        arm(entry)
+        if (!keep) arm(entry)
     }
     @Synchronized fun reschedule(seconds: Int) {
         val entry=idle ?: return
         entry.deadline=entry.stoppedAt+seconds.coerceIn(0,60)*1000L
         expire(entry)
     }
+    @Synchronized fun keep(onKeep: (T) -> Unit) {
+        idle?.let { entry ->
+            entry.deadline = Long.MAX_VALUE
+            onKeep(entry.value)
+        }
+    }
     @Synchronized fun hasIdle() = idle!=null
     fun clearAction(): () -> Unit {
-        val expected=idle
-        return { synchronized(this) { if(idle===expected) clear() } }
+        val expected = idle
+        return { clearIfCurrent(expected) }
+    }
+    fun clearIdleAction(): Runnable? {
+        val expected = idle ?: return null
+        return Runnable { clearIfCurrent(expected) }
+    }
+    @Synchronized private fun clearIfCurrent(expected: Idle<T>?) {
+        if (idle === expected) clear()
     }
     @Synchronized fun clear() {
         val entry=idle ?: return
@@ -37,6 +50,7 @@ internal class HotspotRetentionSlot<T>(private val now: () -> Long,
     private fun arm(entry: Idle<T>) { schedule((entry.deadline-now()).coerceAtLeast(0)) { expire(entry) } }
     @Synchronized private fun expire(entry: Idle<T>) {
         if(idle!==entry) return
+        if(entry.deadline==Long.MAX_VALUE) return
         if(now()<entry.deadline) { arm(entry);return }
         idle=null
         close(entry.value)

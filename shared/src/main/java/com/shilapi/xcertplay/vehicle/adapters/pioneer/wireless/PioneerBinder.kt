@@ -11,9 +11,16 @@ internal class PioneerBinder(private val log: (String) -> Unit) {
         fun service(name: String): IBinder? = Class.forName("android.os.ServiceManager")
             .getMethod("getService", String::class.java).invoke(null, name) as? IBinder
     }
-    private fun binder(): IBinder = service(SERVICE)?.also {
-        check(it.interfaceDescriptor == SERVICE) { "先锋服务描述符不匹配" }
-    } ?: error("先锋蓝牙服务不存在")
+    @Volatile private var cachedBinder: IBinder? = null
+    private fun binder(): IBinder {
+        cachedBinder?.takeIf { it.isBinderAlive }?.let { return it }
+        return synchronized(this) {
+            cachedBinder?.takeIf { it.isBinderAlive } ?: (service(SERVICE)?.also {
+                check(it.interfaceDescriptor == SERVICE) { "先锋服务描述符不匹配" }
+                cachedBinder = it
+            } ?: error("先锋蓝牙服务不存在"))
+        }
+    }
     fun query(code: Int, vararg args: Int): List<Int> {
         check(code in setOf(44, 55, 67, 78, 79, 80, 81, 134, 141)) { "不是已确认的查询接口" }
         return transact(code, *args)

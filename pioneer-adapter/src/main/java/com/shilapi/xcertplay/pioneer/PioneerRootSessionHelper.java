@@ -17,6 +17,16 @@ import java.util.concurrent.atomic.*;
 
 /** Single root ART owner. Independent bounded lanes prevent hotspot work from delaying HUD leases. */
 public final class PioneerRootSessionHelper {
+    private static String helperFailureDetail(JSONObject result) {
+        if (result.has("error")) return result.optString("error");
+        // Preserve the completion classification; expose the actual helper failure for diagnosis.
+        String text = result.optString("text");
+        for (String line : text.split("\\n")) {
+            if (line.startsWith("ERROR ")) return "ROOT_HELPER_ERROR " + line.substring(6).substring(0, Math.min(1024, line.length()-6));
+        }
+        return "ROOT_HELPER_ERROR";
+    }
+
     private static final ScheduledThreadPoolExecutor deadlines = new ScheduledThreadPoolExecutor(1, job -> {
         Thread thread = new Thread(job, "root-ipc-deadlines"); thread.setDaemon(true); return thread;
     });
@@ -136,9 +146,9 @@ public final class PioneerRootSessionHelper {
                                     case "TASK": executor = init; break;
                                     case "CALLBACK": executor = callbacks; break;
                                     case "APPLICATIONS": executor = applications; break;
-                                    case "ADB": executor = tools; break;
+                                    case "ADB": case "PROBE": executor = tools; break;
                                     case "DIAGNOSTIC": executor = diagnostics; break;
-                                    case "CANCEL": case "PING": case "HUD_START": case "HUD_LEASE": case "HUD_STATUS": case "HUD_RELEASE": executor = control; break;
+                                    case "HOTSPOT_INTENT": case "CANCEL": case "PING": case "HUD_START": case "HUD_LEASE": case "HUD_STATUS": case "HUD_RELEASE": executor = control; break;
                                     default: throw new IOException("ROOT_IPC_UNKNOWN_OPERATION");
                                 }
                                 executor.execute(() -> {
@@ -156,6 +166,7 @@ public final class PioneerRootSessionHelper {
                                         started = true;
                                         switch (operation) {
                                             case "PING": result = new JSONObject().put("pid", Process.myPid()); break;
+                                            case "HOTSPOT_INTENT": result = PioneerRootHotspotService.userIntent(payload); break;
                                             case "CANCEL": {
                                                 Task target = requests.get(payload.getString("requestId"));
                                                 if (target != null) target.cancel();
@@ -170,12 +181,14 @@ public final class PioneerRootSessionHelper {
                                             case "CALLBACK": result = PioneerRootHotspotService.callback(payload, owner, files); break;
                                             case "APPLICATIONS": result = PioneerRootApplications.handle(payload, owner); break;
                                             case "ADB": result = PioneerAdbHelper.runTask(payload.getBoolean("enabled")); break;
+                                            case "PROBE": result = PioneerProbeRootHelper.runTask(
+                                                payload.optString("action"), payload.optString("command"), payload.optString("arg")); break;
                                             case "DIAGNOSTIC": result = PioneerRootDiagnostics.run(payload.getString("name"), () -> task.current(closed)); break;
                                             default: result = hudService.handle(operation, payload); break;
                                         }
                                         String completion = PioneerRootIpc.resultCompletion(result);
                                         respond(peer, task.id, "result", completion.equals("COMPLETED"), result,
-                                            completion.equals("COMPLETED") ? null : result.optString("error", "ROOT_HELPER_ERROR"), completion);
+                                            completion.equals("COMPLETED") ? null : helperFailureDetail(result), completion);
                                     } catch (Throwable failure) {
                                         try { respond(peer, task.id, "result", false, null, failure.toString(),
                                             PioneerRootIpc.failureCompletion(started, failure)); } catch (Exception ignoredWrite) { }
