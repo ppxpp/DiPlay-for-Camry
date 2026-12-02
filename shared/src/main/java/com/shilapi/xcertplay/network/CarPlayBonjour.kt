@@ -142,6 +142,7 @@ class CarPlayBonjour(
     private val useInterfaceMdns: Boolean = false,
     private val onEvent: (CarPlayBonjourEvent) -> Unit = {},
     additionalAddresses: List<InetAddress> = emptyList(),
+    private val avoidIpv4ReverseLookup: Boolean = false,
 ) : Closeable {
     // Interface-bound mDNS does not need Android's NSD service, which may be absent on some head units.
     private val nsdManager: NsdManager by lazy {
@@ -163,6 +164,9 @@ class CarPlayBonjour(
     private val probeCount = AtomicInteger()
     private val successfulProbeCount = AtomicInteger()
     private val lastProbe = AtomicReference("not_started")
+
+    /** Optional startup timing sink; kept out of the event stream because it is not protocol state. */
+    @Volatile var timingLog: ((String) -> Unit)? = null
 
     /** Includes zero counts so a silent discovery interval is visible in exported reports. */
     fun diagnosticSnapshot(): String =
@@ -273,20 +277,37 @@ class CarPlayBonjour(
             if (started) return
             started = true
             try {
+                val lockStarted = System.nanoTime()
                 multicastLock.acquire()
+                timingLog?.invoke("bonjour multicast lockMs=${(System.nanoTime() - lockStarted) / 1_000_000}")
                 if (useInterfaceMdns) {
                     requireNotNull(localAdvertisedAddress) {
                         "Interface mDNS requires a local advertised address"
                     }
                     // A JmDNS instance joins only its address family's multicast group.
                     for (address in advertisedAddresses) {
-                        val dns = JmDNS.create(address, "carplay-${config.deviceId.replace(":", "")}")
+                        val createStarted = System.nanoTime()
+                        val mdnsHostName = "carplay-${config.deviceId.replace(":", "")}"
+                        // JmDNS 3.6.3 HostInfo still calls getHostName() with an explicit
+                        // service name. A named address keeps the exact interface/IP bytes
+                        // while avoiding reverse DNS on the isolated Camry AP.
+                        val namedAddress = avoidIpv4ReverseLookup && address is Inet4Address
+                        val bindAddress = if (namedAddress)
+                            InetAddress.getByAddress(mdnsHostName, address.address) else address
+                        val dns = JmDNS.create(bindAddress, mdnsHostName)
+                        val created = System.nanoTime()
                         interfaceMdns.add(dns)
                         dns.addServiceListener("$CARPLAY_CONTROL_SERVICE_TYPE.local.", interfaceListener)
                         dns.registerService(ServiceInfo.create(
                             "$AIRPLAY_SERVICE_TYPE.local.", config.deviceName, config.port,
                             0, 0, CarPlayBonjourProtocol.airPlayTxtRecords(config, identity),
                         ))
+                        timingLog?.invoke(
+                            "bonjour address=${if (address is Inet4Address) "IPv4" else "IPv6"} " +
+                                "createMs=${(created - createStarted) / 1_000_000} " +
+                                "namedAddress=$namedAddress " +
+                                "registerMs=${(System.nanoTime() - created) / 1_000_000}",
+                        )
                     }
                     publishedFamilies = advertisedAddresses.joinToString(",") {
                         if (it is Inet4Address) "IPv4" else "IPv6"

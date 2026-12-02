@@ -13,6 +13,7 @@ import java.util.concurrent.atomic.AtomicInteger
 
 /** Broadcasts only wake the waiter: the selected device is always verified through read-only OEM Binder queries. */
 internal object PioneerBluetoothWait {
+    const val TIMEOUT_MILLIS = 120_000L
     private val actions=listOf(
         "jp.pioneer.ceam.bluetooth.adapter.action.CONNECTION_STATE_CHANGED",
         "jp.pioneer.ceam.bluetooth.adapter.action.AUTO_CONNECT_SUCCESS",
@@ -21,7 +22,8 @@ internal object PioneerBluetoothWait {
         "jp.pioneer.ceam.bluetooth.telephony.action.TELEPHONY_CONNECTION_CHANGED",
     )
     fun await(context: Context, connected: () -> Boolean, cancelled: () -> Boolean,
-        waiting: () -> Unit, log: (String) -> Unit, timeoutMillis: Long=120_000) {
+        waiting: () -> Unit, log: (String) -> Unit, timeoutMillis: Long = TIMEOUT_MILLIS,
+        deadlineMillis: Long = SystemClock.elapsedRealtime() + timeoutMillis) {
         val signal=Object()
         val notifications=AtomicInteger()
         val receiver=object : BroadcastReceiver() {
@@ -40,7 +42,6 @@ internal object PioneerBluetoothWait {
                 registered=true
             }.onFailure { log("Vehicle Bluetooth receiver unavailable; using bounded state polling") }
             val start=SystemClock.elapsedRealtime()
-            val deadline=start+timeoutMillis
             var announced=false
             var polls=0
             while(true) {
@@ -51,10 +52,10 @@ internal object PioneerBluetoothWait {
                     log("Vehicle Bluetooth connected waitMs=${SystemClock.elapsedRealtime()-start} broadcasts=${notifications.get()} polls=$polls")
                     return
                 }
-                val remaining=deadline-SystemClock.elapsedRealtime()
+                val remaining=deadlineMillis-SystemClock.elapsedRealtime()
                 if(remaining<=0) throw WirelessStartupException(WirelessStartupFailure.BLUETOOTH_NOT_CONNECTED,
                     "等待 iPhone 连接车机蓝牙超时，请在原厂蓝牙设置中连接后重试", timeoutMillis)
-                if(!announced) { announced=true;waiting();log("Vehicle Bluetooth waiting timeoutMs=$timeoutMillis receiver=$registered") }
+                if(!announced) { announced=true;waiting();log("Vehicle Bluetooth waiting remainingMs=$remaining receiver=$registered") }
                 synchronized(signal) {
                     // Do not lose a notification received during the state query.
                     val pollAt=SystemClock.elapsedRealtime()+minOf(1000,remaining)

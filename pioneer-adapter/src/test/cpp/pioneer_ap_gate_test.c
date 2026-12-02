@@ -4,6 +4,14 @@
 #include "../../main/cpp/wireless/pioneer_ap_gate_protocol.h"
 
 int main(void) {
+    assert(pioneer_ap_gate_wait_ms(NULL)==15000);
+    assert(pioneer_ap_gate_wait_ms("60000")==60000);
+    assert(pioneer_ap_gate_wait_ms("1000")==1000);
+    assert(!pioneer_ap_gate_wait_ms("60001"));
+    assert(!pioneer_ap_gate_wait_ms("99999999999999999999999999"));
+    assert(!pioneer_ap_gate_wait_ms("999"));
+    assert(!pioneer_ap_gate_wait_ms("-1"));
+    assert(!pioneer_ap_gate_wait_ms(""));
     assert(pioneer_ap_gate_address((long)(int32_t)0xb6001234u) == UINT64_C(0xb6001234));
     assert(pioneer_ap_gate_address(0x1000) == 0x1000);
     assert(pioneer_ap_gate_is_five_ghz("5"));

@@ -10,6 +10,19 @@
 #define PIONEER_AP_FREQUENCY_5 "IFNAME=bcm1 SET_NETWORK 0 frequency 5"
 #define PIONEER_AP_GET_FREQUENCY "IFNAME=bcm1 GET_NETWORK 0 frequency"
 
+/* Explicit bounded window for observing the system-owned first AP creation. */
+static inline unsigned pioneer_ap_gate_wait_ms(const char *value) {
+    if (!value) return 15000;
+    unsigned wait=0;
+    if (!*value) return 0;
+    for (const char *p=value; *p; p++) {
+        if (*p<'0' || *p>'9') return 0;
+        wait=wait*10+(unsigned)(*p-'0');
+        if (wait>60000) return 0;
+    }
+    return wait>=1000 ? wait : 0;
+}
+
 /* ARM pt_regs stores pointers in signed long. Zero-extend before pread64. */
 static inline uint64_t pioneer_ap_gate_address(long value) { return (uint32_t)value; }
 

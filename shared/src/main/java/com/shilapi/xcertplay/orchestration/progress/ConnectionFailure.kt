@@ -29,6 +29,8 @@ fun connectionFailure(error: Throwable, stage: ConnectionStep): ConnectionFailur
     causes.filterIsInstance<WirelessStartupException>().firstOrNull()?.let {
         val failedStage = when (it.reason) {
             WirelessStartupFailure.FIRST_TCP_TIMEOUT -> "wireless-join"
+            WirelessStartupFailure.AIRPLAY_SESSION_TIMEOUT -> "session"
+            WirelessStartupFailure.AIRPLAY_FIRST_FRAME_TIMEOUT -> "video"
             WirelessStartupFailure.BLUETOOTH_NOT_CONNECTED, WirelessStartupFailure.BLUETOOTH_UNUSABLE,
             WirelessStartupFailure.BLUETOOTH_CONFIGURATION_CONFLICT -> "device"
             else -> "network"

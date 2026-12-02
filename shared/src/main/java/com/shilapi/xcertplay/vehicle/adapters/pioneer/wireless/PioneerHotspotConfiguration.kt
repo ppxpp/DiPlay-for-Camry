@@ -12,6 +12,16 @@ internal object PioneerHotspotConfiguration {
     internal data class Credentials(val ssid: String, val passphrase: String)
     private const val ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
 
+    fun configuredSsid(context: Context, wifi: WifiManager): String? {
+        val live = runCatching {
+            wifi.javaClass.getMethod("getWifiApConfiguration").invoke(wifi) as? WifiConfiguration
+        }.getOrNull()
+        if (valid(live)) return live?.SSID
+        val preferences = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
+        val saved = preferences.getString("ssid", "").orEmpty()
+        return saved.takeIf { valid(it, preferences.getString("passphrase", "").orEmpty()) }
+    }
+
     @Synchronized
     fun ensure(context: Context, wifi: WifiManager): WifiConfiguration {
         val preferences = context.applicationContext.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
