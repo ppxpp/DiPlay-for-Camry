@@ -2,8 +2,14 @@
 <resources>
     <string name="settings_camry_hotspot_retention_title">Время удержания точки доступа</string>
     <string name="settings_camry_hotspot_retention_description">После отключения точка доступа головного устройства остаётся включённой выбранное время; повторное подключение за этот период использует её снова и ускоряет соединение; 0 выключает сразу.</string>
-    <string name="settings_camry_hotspot_retention_immediate">Выключить сразу</string>
     <string name="settings_camry_hotspot_retention_seconds">%1$d сек.</string>
+    <string name="settings_camry_hotspot_retention_mode_title">Точка доступа после отключения CarPlay</string>
+    <string name="settings_camry_hotspot_retention_mode_off">Отключить сразу (минимальное использование)</string>
+    <string name="settings_camry_hotspot_retention_mode_timed">Оставить на время (баланс скорости и использования)</string>
+    <string name="settings_camry_hotspot_retention_mode_never">Оставить включённой (самое быстрое переподключение; после перезагрузки запускается в режиме точки доступа)</string>
+    <string name="settings_camry_hotspot_retention_summary_immediate">Точка доступа отключается после отключения CarPlay</string>
+    <string name="settings_camry_hotspot_retention_summary_seconds">Точка доступа остаётся включённой %1$d сек. после отключения CarPlay</string>
+    <string name="settings_camry_hotspot_retention_summary_never">Точка доступа остаётся включённой после отключения CarPlay</string>
     <string name="waiting_vehicle_bluetooth">Ожидание подключения iPhone к Bluetooth автомобиля</string>
     <string name="vehicle_bluetooth_connect_hint">Ожидание Bluetooth</string>
     <string name="vehicle_bluetooth_missing_hint">Bluetooth не подключён. Подключите и повторите.</string>

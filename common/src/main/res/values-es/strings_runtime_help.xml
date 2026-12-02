@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="airplay_session_timeout">Se agotó el tiempo para establecer CarPlay</string>
+    <string name="airplay_first_frame_timeout">La pantalla de CarPlay no se inició a tiempo</string>
+    <string name="connection_help_camry_hotspot_band_conflict">Desactiva el punto de acceso actual del vehículo y vuelve a intentarlo para que DiPlay pueda iniciar uno de 5 GHz.</string>
+</resources>
