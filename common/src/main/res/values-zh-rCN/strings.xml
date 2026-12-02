@@ -847,8 +847,7 @@
     <string name="update_install">安装 %1$s</string>
     <string name="update_failed">更新失败</string>
     <string name="update_security_blocked">你安装的 DiPlay 与官方版本的签名不一致，可能被重新打包或篡改，已暂停更新。请从 https://diplay.mgulu.com 重新安装官方版本。</string>
-    <string name="update_security_close">关闭</string>
-    <string name="update_security_open_failed">没有可用于打开此链接的应用。</string>
+    <string name="update_security_ack">我已知晓</string>
     <string name="update_available_home">有可用更新 · %1$s</string>
     <string name="settings_update_notes_title">更新说明</string>
     <string name="settings_update_notes_empty">此版本未提供更新说明。</string>

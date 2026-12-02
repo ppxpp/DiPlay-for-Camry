@@ -1,6 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="update_security_blocked">Установленный DiPlay имеет несовпадающую с официальной версией подпись и мог быть перепакован или изменён. Обновления приостановлены. Переустановите официальную версию с https://diplay.mgulu.com.</string>
-    <string name="update_security_close">Закрыть</string>
-    <string name="update_security_open_failed">Нет приложения для открытия этой ссылки.</string>
+    <string name="update_security_ack">Понятно</string>
 </resources>
