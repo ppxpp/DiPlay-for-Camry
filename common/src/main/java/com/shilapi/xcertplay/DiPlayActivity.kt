@@ -30,6 +30,10 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import android.text.SpannableString
+import android.text.Spanned
+import android.text.style.ForegroundColorSpan
+import android.text.style.StyleSpan
 import android.util.Log
 import android.view.Gravity
 import android.view.KeyEvent
@@ -222,6 +226,7 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
     private var initialLaunch = true
     private var forwardingToProjection = false
     private var disclaimerAcknowledged = false
+    private var officialSourceNoticeDialog: AlertDialog? = null
     private var notificationTransport = true
     private var notificationAnalyticsSource = "manual"
     private var exportInProgress = false
@@ -399,6 +404,11 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (savedInstanceState == null && BootReceiver.deferEarlyEntry(this, intent)) {
+            forwardingToProjection = true
+            finish()
+            return
+        }
         UpdateMaintenance.schedule(applicationContext, installedVersionCode())
         com.shilapi.xcertplay.pioneer.PioneerDebugRuntime.log(this,
             "UI_ROUTE home create action=${intent.action} page=${intent.getStringExtra("page")} session=${CarPlayBackgroundSession.hasSession()} host=${CarPlayBackgroundSession.hasHost()}")
@@ -417,7 +427,7 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
         // Past the disclaimer gate now, which is the earliest the SDK may start collecting.
         com.shilapi.xcertplay.analytics.Analytics.startIfAllowed(this)
         // Back on the home page finishes this activity while the session runs on, so the icon lands here.
-        if (savedInstanceState == null && isLauncherIntent(intent) && (CarPlayBackgroundSession.hasSession() || CarPlayBackgroundSession.hasHost())) {
+        if (savedInstanceState == null && isDefaultEntry(intent) && CarPlayBackgroundSession.hasProjection()) {
             forwardingToProjection = true
             openProjection(); finish(); return
         }
@@ -489,24 +499,32 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
     }
 
     override fun onNewIntent(intent: Intent) {
-        super.onNewIntent(intent); setIntent(intent)
+        super.onNewIntent(intent)
         forwardingToProjection = false
         com.shilapi.xcertplay.pioneer.PioneerDebugRuntime.log(this,
             "UI_ROUTE home new-intent action=${intent.action} page=${intent.getStringExtra("page")} session=${CarPlayBackgroundSession.hasSession()} host=${CarPlayBackgroundSession.hasHost()}")
-        connectionSettingsReturnCategory = null
         // A re-tap on the launcher icon before consent still has to pass the gate, not resume projection.
         if (isLauncherIntent(intent) && !disclaimerAcknowledged && !Disclaimer.acceptedForCurrentVersion(this)) {
             page = "disclaimer"; render(); return
         }
-        // CarPlay runs in its own task, so the launcher icon resumes this one. Settings opened from
-        // CarPlay carry a "page" extra, which isLauncherIntent rejects.
-        if (isLauncherIntent(intent) && (CarPlayBackgroundSession.hasSession() || CarPlayBackgroundSession.hasHost())) {
+        // Generic launches can be the OEM launcher, our delayed boot request, or an
+        // explicit component start without ACTION_MAIN. Keep an in-flight projection
+        // in front even before the wireless session has become active.
+        if (isDefaultEntry(intent) && CarPlayBackgroundSession.hasProjection()) {
             forwardingToProjection = true
+            connectionSettingsReturnCategory = null
             com.shilapi.xcertplay.pioneer.PioneerDebugRuntime.log(this, "UI_ROUTE home redirect-to-host without-render action=${intent.action}")
-            openProjection(); return
+            openProjection()
+            return
         }
         val requestedPage = intent.getStringExtra("page")
-        page = requestedPage ?: "home"
+        val bluetoothWake = intent.getBooleanExtra(PhoneBluetoothReceiver.EXTRA_AUTO_CONNECT, false)
+        // A second generic launch has no navigation destination. Do not change the
+        // current page (including connection settings) or schedule another attempt.
+        if (isDefaultEntry(intent) && !initialLaunch && !bluetoothWake) return
+        setIntent(intent)
+        connectionSettingsReturnCategory = null
+        if (requestedPage != null) page = requestedPage
         if (requestedPage == "update") {
             page = "settings"
             settingsCategory = SettingsCategory.ABOUT
@@ -533,7 +551,7 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
         intent.removeExtra(PhoneBluetoothReceiver.EXTRA_AUTO_CONNECT)
         return requested && DiPlayPreferences.connectOnPhoneBluetooth(this) &&
             DiPlayPreferences.phoneAddress(this) != null && setupError == null &&
-            !CarPlayBackgroundSession.hasSession()
+            !CarPlayBackgroundSession.hasProjection()
     }
     private fun disclaimerStyle() = DisclaimerStyle(
         BG, TEXT, MUTED, ACCENT, ON_ACCENT, BUTTON, BORDER, WARNING, resources.displayMetrics.density,
@@ -546,6 +564,205 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
     }
 
     private fun disclaimerExit() = finishAffinity()
+
+    private fun showOfficialSourceNoticeIfNeeded() {
+        if (officialSourceNoticeDialog?.isShowing == true || !OfficialSourceNotice.shouldShow(this)) return
+        OfficialSourceNotice.markShownThisProcess()
+        val dialogContext = appDialogContext()
+        fun noticeLabel(value: CharSequence, size: Int, color: Int, bold: Boolean = false) = TextView(dialogContext).apply {
+            text = value
+            textSize = size.toFloat()
+            setTextColor(color)
+            gravity = Gravity.START
+            typeface = Typeface.create(if (bold) "sans-serif-medium" else "sans-serif", Typeface.NORMAL)
+            setLineSpacing(dp(3).toFloat(), 1f)
+        }
+        fun highlighted(value: String, vararg highlights: Pair<String, Int>): CharSequence {
+            val text = SpannableString(value)
+            highlights.forEach { (phrase, color) ->
+                var start = value.indexOf(phrase)
+                while (start >= 0) {
+                    val end = start + phrase.length
+                    text.setSpan(ForegroundColorSpan(color), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    text.setSpan(StyleSpan(Typeface.BOLD), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    start = value.indexOf(phrase, end)
+                }
+            }
+            return text
+        }
+        fun dialogSpace(heightDp: Int) = View(dialogContext).apply {
+            layoutParams = LinearLayout.LayoutParams(1, dp(heightDp))
+        }
+        val compact = resources.configuration.screenWidthDp in 1..599
+        val bodyTextSize = if (compact) 13 else 14
+        val qrContentSize = if (compact) 96 else 136
+        val qrFrameSize = qrContentSize + 12
+        val qrColumnWidth = qrFrameSize + 8
+        val body = LinearLayout(dialogContext).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(12), dp(16), dp(6))
+        }
+        val columns = LinearLayout(dialogContext).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val textColumn = LinearLayout(dialogContext).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, 0, dp(12), 0)
+        }
+        textColumn.addView(noticeLabel(getString(R.string.official_notice_body_intro), bodyTextSize, TEXT))
+        textColumn.addView(dialogSpace(6))
+        textColumn.addView(noticeLabel(
+            highlighted(
+                getString(R.string.official_notice_body_copyright),
+                "免费使用" to ACCENT,
+                "免費使用" to ACCENT,
+                "free to use" to ACCENT,
+            ),
+            bodyTextSize,
+            TEXT,
+        ))
+        textColumn.addView(dialogSpace(8))
+        textColumn.addView(noticeLabel(
+            highlighted(
+                getString(R.string.official_notice_body_terms),
+                "官方不收费" to ACCENT,
+                "官方不收費" to ACCENT,
+                "official channel is free" to ACCENT,
+                "付费二次售卖" to WARNING,
+                "付費二次販售" to WARNING,
+                "Paid resale" to WARNING,
+                "非官方渠道" to WARNING,
+                "not an official channel" to WARNING,
+                "提高警惕" to WARNING,
+                "提高警覺" to WARNING,
+                "避免付款" to WARNING,
+                "avoid paying" to WARNING,
+            ),
+            bodyTextSize,
+            TEXT,
+        ))
+        textColumn.addView(dialogSpace(8))
+        textColumn.addView(noticeLabel(
+            highlighted(
+                getString(R.string.official_notice_body_privacy),
+                "恶意程序" to WARNING,
+                "惡意程式" to WARNING,
+                "malware" to WARNING,
+                "个人信息泄露" to WARNING,
+                "個人資訊洩露" to WARNING,
+                "personal data" to WARNING,
+            ),
+            bodyTextSize,
+            TEXT,
+        ))
+        textColumn.addView(dialogSpace(8))
+        textColumn.addView(noticeLabel(getString(R.string.official_notice_website), if (compact) 12 else 13,
+            ACCENT, true))
+        val qrColumn = LinearLayout(dialogContext).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+        }
+        val qr = ImageView(dialogContext).apply {
+            setImageBitmap(SettingsQrCode.encode("https://diplay.mgulu.com", dp(qrContentSize)))
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            setPadding(dp(8), dp(8), dp(8), dp(8))
+            background = rounded(BG, BORDER)
+            contentDescription = getString(R.string.official_notice_qr_hint)
+        }
+        qrColumn.addView(qr, LinearLayout.LayoutParams(dp(qrFrameSize), dp(qrFrameSize)).apply {
+            gravity = Gravity.CENTER_HORIZONTAL
+            topMargin = dp(6)
+        })
+        qrColumn.addView(noticeLabel(getString(R.string.official_notice_qr_hint), 12, MUTED).apply {
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(0, dp(4), 0, dp(4))
+        })
+        columns.addView(textColumn, LinearLayout.LayoutParams(0, -2, 1f))
+        columns.addView(qrColumn, LinearLayout.LayoutParams(dp(qrColumnWidth), -2))
+        body.addView(columns)
+        val neverAgain = CheckBox(dialogContext).apply {
+            text = getString(R.string.official_notice_never_again)
+            textSize = 14f
+            setTextColor(TEXT)
+            buttonTintList = ColorStateList.valueOf(ACCENT)
+            isChecked = false
+        }
+        val countdownSeconds = 10
+        val acknowledge = SettingButton(dialogContext, MUTED, ACCENT).apply {
+            isAllCaps = false
+            textSize = 15f
+            setTextColor(ON_ACCENT)
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            background = android.graphics.drawable.RippleDrawable(
+                ColorStateList.valueOf(RIPPLE),
+                buttonShape(ACCENT, ACCENT, dp(48)),
+                null,
+            )
+            setPadding(dp(12), 0, dp(12), 0)
+            minHeight = dp(48)
+            stateListAnimator = null
+            text = getString(R.string.official_notice_ack_seconds, countdownSeconds)
+            isEnabled = false
+            alpha = 0.5f
+        }
+        val footer = LinearLayout(dialogContext).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(16), dp(4), dp(16), dp(8))
+        }
+        footer.addView(neverAgain, LinearLayout.LayoutParams(0, -2, 1f))
+        footer.addView(acknowledge, LinearLayout.LayoutParams(dp(160), dp(48)).apply {
+            marginStart = dp(8)
+        })
+        val content = LinearLayout(dialogContext).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        content.addView(
+            ScrollView(dialogContext).apply { addView(body) },
+            LinearLayout.LayoutParams(-1, 0, 1f),
+        )
+        content.addView(footer)
+
+        val dialog = appDialogBuilder()
+            .setTitle(getString(R.string.official_notice_title))
+            .setView(content)
+            .setCancelable(false)
+            .create()
+        officialSourceNoticeDialog = dialog
+        dialog.setOnShowListener {
+            val screenWidth = resources.displayMetrics.widthPixels
+            val screenHeight = resources.displayMetrics.heightPixels
+            val dialogWidth = if (compact) {
+                (screenWidth * 0.94f).toInt()
+            } else {
+                minOf((screenWidth * 0.72f).toInt(), dp(760))
+            }
+            dialog.window?.setLayout(dialogWidth, (screenHeight * 0.78f).toInt())
+            val remaining = intArrayOf(countdownSeconds)
+            val tick = object : Runnable {
+                override fun run() {
+                    if (!dialog.isShowing) return
+                    remaining[0] -= 1
+                    if (remaining[0] <= 0) {
+                        acknowledge.isEnabled = true
+                        acknowledge.alpha = 1f
+                        acknowledge.text = getString(R.string.official_notice_ack)
+                        acknowledge.setOnClickListener {
+                            OfficialSourceNotice.dismiss(this@DiPlayActivity, neverAgain.isChecked)
+                            dialog.dismiss()
+                        }
+                    } else {
+                        acknowledge.text = getString(R.string.official_notice_ack_seconds, remaining[0])
+                        acknowledge.postDelayed(this, 1_000)
+                    }
+                }
+            }
+            acknowledge.postDelayed(tick, 1_000)
+        }
+        dialog.setOnDismissListener { officialSourceNoticeDialog = null }
+        dialog.show()
+    }
 
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putBoolean("disclaimer_ack", disclaimerAcknowledged)
@@ -634,18 +851,47 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
             (page == "home" || page == "settings" || page == "connection" || page == "setup")) render()
         startAppearanceUpdates()
         pausedForAdbSwitchChange = false
+        recordCamryBootDraw()
         if (initialLaunch) {
             initialLaunch = false
             startCarHotspotOnLaunch()
             if (setupError == null && !CarPlayBackgroundSession.hasSession() &&
                 DiPlayPreferences.autoConnect(this) && intent.getStringExtra("page") == null && page != "setup") {
-                handler.post { connect(DiPlayPreferences.autoConnectWireless(this),
-                    if (intent.getStringExtra(com.shilapi.xcertplay.analytics.ConnectionAnalytics.SOURCE_EXTRA) == "boot_auto") "boot_auto" else "app_auto") }
+                val sourceIntent = intent
+                handler.post {
+                    if (!isFinishing && !isDestroyed && intent === sourceIntent &&
+                        !CarPlayBackgroundSession.hasProjection()) {
+                        connect(DiPlayPreferences.autoConnectWireless(this),
+                            if (sourceIntent.getStringExtra(com.shilapi.xcertplay.analytics.ConnectionAnalytics.SOURCE_EXTRA) == "boot_auto") "boot_auto" else "app_auto")
+                    }
+                }
             }
         }
         FeedbackScheduler.schedule(this)
         refreshFeedbackBadges()
     }
+    private fun recordCamryBootDraw() {
+        val gate = intent.getLongExtra(BootReceiver.GATE_OPENED_AT, -1)
+        if (gate < 0) return
+        intent.removeExtra(BootReceiver.GATE_OPENED_AT)
+        val decor = window.decorView
+        val observer = decor.viewTreeObserver
+        val listener = object : android.view.ViewTreeObserver.OnDrawListener {
+            private var recorded = false
+            override fun onDraw() {
+                if (recorded) return
+                recorded = true
+                val drawn = android.os.SystemClock.elapsedRealtime()
+                decor.post {
+                    if (observer.isAlive) observer.removeOnDrawListener(this)
+                    com.shilapi.xcertplay.pioneer.PioneerDebugRuntime.log(applicationContext,
+                        "CAMRY_WIRELESS phase=BOOT_FIRST_DRAW monoMs=$drawn gateMonoMs=$gate elapsedMs=${drawn - gate}")
+                }
+            }
+        }
+        observer.addOnDrawListener(listener)
+    }
+
     override fun onPause() {
         appearanceUpdatesResumed = false
         appearanceObserverRemoval?.invoke()
@@ -830,6 +1076,9 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
         ViewCompat.requestApplyInsets(root)
         renderedPage = page
         renderedSettingsCategory = settingsCategory.takeIf { page == "settings" }
+        if (page == "home" && !appearanceOnly) {
+            root.post { showOfficialSourceNoticeIfNeeded() }
+        }
         refreshStatus()
         refreshFeedbackBadges()
         focusSnapshot?.let { snapshot ->
@@ -1924,7 +2173,7 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
             choice(card, getString(R.string.settings_camry_title), listOf(
                 getString(R.string.settings_camry_auto), getString(R.string.settings_camry_on),
                 getString(R.string.settings_camry_off)), policy.mode(this).ordinal, reconnects = false,
-                rowShowsTitle = false) {
+                rowShowsTitle = true) {
                 policy.save(this, com.shilapi.xcertplay.pioneer.CamryAdaptation.Mode.entries[it])
                 updateStatus()
                 if(!policy.enabled()) com.shilapi.xcertplay.vehicle.adapters.pioneer.wireless.PioneerHotspotRetention.clearAsync()
@@ -1952,19 +2201,60 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
                 card.addView(label(getString(R.string.settings_wired_backend_description), 14, MUTED))
             }
             // The vehicle-hotspot wireless scheme belongs to this head unit too, so its retention
-            // slider lives here rather than in Connection.
+            // control lives here rather than in Connection.
             val retention=com.shilapi.xcertplay.vehicle.adapters.pioneer.wireless.PioneerHotspotRetention
-            searchIndexSink?.add(getString(R.string.settings_camry_hotspot_retention_title))
-            var retentionSeconds=retention.seconds(this)
-            card.addView(OverlaySliderRow(this,getString(R.string.settings_camry_hotspot_retention_title),
-                (0..60).toList(),retentionSeconds,{ seconds ->
-                    if(seconds==0) getString(R.string.settings_camry_hotspot_retention_immediate)
-                    else getString(R.string.settings_camry_hotspot_retention_seconds,seconds)
-                }).apply {
-                onSave = { retentionSeconds=it }
-                onCommit = { retention.setSeconds(this@DiPlayActivity,retentionSeconds) }
+            card.addView(space(12))
+            card.addView(label(getString(R.string.settings_camry_hotspot_retention_mode_title), 16, TEXT, true).apply {
+                setPadding(0, 0, 0, dp(8))
             })
+            val retentionOptions=listOf(
+                getString(R.string.settings_camry_hotspot_retention_mode_off),
+                getString(R.string.settings_camry_hotspot_retention_mode_timed),
+                getString(R.string.settings_camry_hotspot_retention_mode_never),
+            )
+            val initialRetention=retention.retention(this)
+            val initialModeIndex=when {
+                initialRetention == retention.RETENTION_NEVER -> 2
+                initialRetention > 0 -> 1
+                else -> 0
+            }
+            var timedRetention=if (initialRetention > 0) initialRetention else 20
+            val retentionSummary=label("",14,MUTED)
+            lateinit var retentionSlider: OverlaySliderRow
+            fun refreshRetentionSummary() {
+                retentionSummary.text=when {
+                    retention.keepMode(this) -> getString(R.string.settings_camry_hotspot_retention_summary_never)
+                    retention.seconds(this)==0 -> getString(R.string.settings_camry_hotspot_retention_summary_immediate)
+                    else -> getString(R.string.settings_camry_hotspot_retention_summary_seconds, retention.seconds(this))
+                }
+            }
+            choice(card, getString(R.string.settings_camry_hotspot_retention_mode_title), retentionOptions,
+                initialModeIndex, reconnects = false, rowShowsTitle = false, buttonHeightDp = 84) { index ->
+                when (index) {
+                    0 -> retention.setRetention(this, 0)
+                    1 -> {
+                        val seconds = if (timedRetention in 1..60) timedRetention else 20
+                        retention.setRetention(this, seconds)
+                    }
+                    else -> retention.setRetention(this, retention.RETENTION_NEVER)
+                }
+                retentionSlider.visibility = if (index == 1) View.VISIBLE else View.GONE
+                refreshRetentionSummary()
+            }
+            retentionSlider=OverlaySliderRow(this,getString(R.string.settings_camry_hotspot_retention_title),
+                (1..60).toList(),timedRetention,{ seconds ->
+                    getString(R.string.settings_camry_hotspot_retention_seconds,seconds)
+                }).apply {
+                onSave = { timedRetention=it }
+                onCommit = { retention.setRetention(this@DiPlayActivity,timedRetention) }
+                visibility = if (initialModeIndex == 1) View.VISIBLE else View.GONE
+            }
+            searchIndexSink?.add(getString(R.string.settings_camry_hotspot_retention_mode_title))
+            searchIndexSink?.add(getString(R.string.settings_camry_hotspot_retention_title))
+            card.addView(retentionSlider)
+            card.addView(retentionSummary)
             card.addView(label(getString(R.string.settings_camry_hotspot_retention_description),14,MUTED))
+            refreshRetentionSummary()
             card.addView(space(12))
             toggle(card, getString(R.string.settings_camry_hide_bottom_arrow),
                 getString(R.string.settings_camry_hide_bottom_arrow_description),
@@ -1976,55 +2266,6 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
                 getString(R.string.settings_camry_vehicle_playback_control_description),
                 com.shilapi.xcertplay.pioneer.PioneerMediaControlSettings.acceptsPlayback(this)) { enabled ->
                 com.shilapi.xcertplay.pioneer.PioneerMediaControlSettings.setAcceptsPlayback(this, enabled)
-            }
-
-            if (com.shilapi.xcertplay.pioneer.PioneerAdbDebug.supported()) {
-                card.addView(label(getString(R.string.settings_camry_usb_adb_description), 14, MUTED))
-                lateinit var adbButton: SettingButton
-                var adbBusy = false
-                fun refreshAdb() {
-                    val state = com.shilapi.xcertplay.pioneer.PioneerAdbDebug.enabled()
-                    val status = if (adbBusy) R.string.settings_camry_usb_adb_changing else when (state) {
-                        true -> R.string.settings_camry_usb_adb_on
-                        false -> R.string.settings_camry_usb_adb_off
-                        null -> R.string.settings_camry_usb_adb_unknown
-                    }
-                    adbButton.text = getString(R.string.settings_camry_usb_adb, getString(status))
-                }
-                adbButton = button(getString(R.string.settings_camry_usb_adb,
-                    getString(R.string.settings_camry_usb_adb_unknown)), false) {
-                    if (!adbBusy) {
-                        val desired = com.shilapi.xcertplay.pioneer.PioneerAdbDebug.enabled() != true
-                        adbBusy = true
-                        adbButton.isEnabled = false
-                        refreshAdb()
-                        Thread({
-                            val result = runCatching {
-                                com.shilapi.xcertplay.pioneer.PioneerAdbDebug.setEnabled(applicationContext, desired)
-                            }
-                            runOnUiThread {
-                                adbBusy = false
-                                adbButton.isEnabled = true
-                                refreshAdb()
-                                if (result.isFailure && !isDestroyed)
-                                    toast(getString(R.string.settings_camry_usb_adb_failed))
-                            }
-                        }, "pioneer-settings-adb").start()
-                    }
-                }
-                card.addView(adbButton, matchButton(10, 60))
-                val updater = object : Runnable {
-                    override fun run() {
-                        if (!adbButton.isAttachedToWindow) return
-                        refreshAdb()
-                        adbButton.postDelayed(this, 1_000)
-                    }
-                }
-                adbButton.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
-                    override fun onViewAttachedToWindow(view: View) { view.post(updater) }
-                    override fun onViewDetachedFromWindow(view: View) { view.removeCallbacks(updater) }
-                })
-                refreshAdb()
             }
         }
         filteredSection(content, SettingsSection.CAMRY_HUD,
@@ -6858,7 +7099,8 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
 
     // [announcesReconnect] labels a choice whose [save] reconnects by itself.
     private fun choice(parent: LinearLayout, title: String, options: List<String>, current: Int, reconnects: Boolean = true,
-        announcesReconnect: Boolean = reconnects, enabled: Boolean = true, rowShowsTitle: Boolean = true, save: (Int) -> Unit) {
+        announcesReconnect: Boolean = reconnects, enabled: Boolean = true, rowShowsTitle: Boolean = true,
+        buttonHeightDp: Int = 60, save: (Int) -> Unit) {
         var selection = current
         val rowLabel = { if (rowShowsTitle) "$title · ${options[selection]}" else options[selection] }
         val button = button("$title · ${options[selection]}", false) {}.apply {
@@ -6881,7 +7123,7 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
                     }
                 }.setNegativeButton(getString(R.string.cancel), null).show()
         }
-        parent.addView(button, matchButton(0, 60)); parent.addView(space(12))
+        parent.addView(button, matchButton(0, buttonHeightDp)); parent.addView(space(12))
     }
     private fun card() = column().apply { background = rounded(SURFACE, BORDER); setPadding(dp(24), dp(24), dp(24), dp(24)) }
     private fun column() = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; layoutParams = LinearLayout.LayoutParams(-1, -2) }
@@ -7176,6 +7418,9 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
     private val FOCUS_RING get() = palette.focusRing
 
     companion object {
+        internal fun isDefaultEntry(intent: Intent): Boolean =
+            !intent.hasExtra("page") && (intent.action == null || intent.action == Intent.ACTION_MAIN)
+
         internal fun isLauncherIntent(intent: Intent): Boolean =
             intent.action == Intent.ACTION_MAIN && intent.hasCategory(Intent.CATEGORY_LAUNCHER) &&
                 !intent.hasExtra("page")

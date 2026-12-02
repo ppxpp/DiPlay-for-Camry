@@ -21,9 +21,12 @@ internal object ConnectionFailureGuidance {
             WirelessStartupFailure.BLUETOOTH_CONFIGURATION_CONFLICT -> return R.string.connection_help_bluetooth
             WirelessStartupFailure.BLUETOOTH_UNUSABLE -> return R.string.connection_help_bluetooth_unusable
             WirelessStartupFailure.WIFI_DIRECT_BESIDE_HOTSPOT -> return R.string.connection_help_wifi_direct_beside_hotspot
+            WirelessStartupFailure.HOTSPOT_BAND_CONFLICT -> return R.string.connection_help_camry_hotspot_band_conflict
             WirelessStartupFailure.HOTSPOT_NOT_READY,
             WirelessStartupFailure.HOTSPOT_CONFIGURATION -> return network(mode)
             WirelessStartupFailure.FIRST_TCP_TIMEOUT -> return iphoneWifi(mode)
+            WirelessStartupFailure.AIRPLAY_SESSION_TIMEOUT,
+            WirelessStartupFailure.AIRPLAY_FIRST_FRAME_TIMEOUT -> return R.string.connection_help_general
             null -> Unit
         }
 

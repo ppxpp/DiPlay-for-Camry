@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="official_notice_title">官方渠道與收費說明</string>
+    <string name="official_notice_body_intro">本軟體是基於 DiPlay 項目、針對凱美瑞 A 導航開發的適配版本。</string>
+    <string name="official_notice_body_copyright">版權歸 DiPlay 項目及開發者所有，免費使用。</string>
+    <string name="official_notice_body_terms">官方不收費，也不提供付費版或啟動碼。閒魚、抖音、小紅書等平台的付費二次販售均非官方渠道，請提高警覺並避免付款。</string>
+    <string name="official_notice_body_privacy">來源不明的修改版或破解版可能植入惡意程式，造成個人資訊洩露。</string>
+    <string name="official_notice_website">官方網站：https://diplay.mgulu.com</string>
+    <string name="official_notice_qr_hint">掃碼造訪官網</string>
+    <string name="official_notice_ack_seconds">我已知曉（%1$d 秒）</string>
+    <string name="official_notice_ack">我已知曉</string>
+    <string name="official_notice_never_again">後續不再提示</string>
+</resources>
