@@ -38,6 +38,7 @@ jobs:
       R2_ASSETS_BUCKET: ${{ vars.R2_ASSETS_BUCKET }}
       R2_META_BUCKET: ${{ vars.R2_META_BUCKET }}
       UPDATE_API_BASE: ${{ vars.UPDATE_API_BASE }}
+      DIPLAY_UPDATE_API_BASE_URL: https://diplay.mgulu.com
     steps:
       - uses: actions/checkout@v4
 
@@ -108,6 +109,25 @@ jobs:
           } > .signing/signing.properties
           chmod 600 .signing/signing.properties
 
+      - name: Resolve official signing certificate digest
+        env:
+          SIGNING_KEYSTORE_PASSWORD: ${{ secrets.SIGNING_KEYSTORE_PASSWORD }}
+          SIGNING_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
+        run: |
+          CERT_DER="$RUNNER_TEMP/signing-cert.der"
+          keytool -exportcert \
+            -keystore .signing/repack.keystore \
+            -storepass "$SIGNING_KEYSTORE_PASSWORD" \
+            -alias "$SIGNING_KEY_ALIAS" \
+            -file "$CERT_DER"
+          CERT_SHA256="$(openssl dgst -sha256 "$CERT_DER" | awk '{print $NF}' | tr 'A-F' 'a-f')"
+          printf '%s' "$CERT_SHA256" | grep -Eq '^[0-9a-f]{64}$' || {
+            echo "::error::Could not derive the signing certificate SHA-256 digest"
+            exit 1
+          }
+          echo "OFFICIAL_SIGNING_CERT_SHA256=$CERT_SHA256" >> "$GITHUB_ENV"
+          echo "Official signing certificate SHA-256: $CERT_SHA256"
+
       - name: Provision runtime authentication assets
         env:
           IDENTITY_PK8_BASE64: ${{ secrets.DIPLAY_IDENTITY_PK8_BASE64 }}
@@ -137,12 +157,40 @@ jobs:
           DIPLAY_UMENG_APPKEY: ${{ secrets.UMENG_APP_KEY }}
         run: >-
           ./gradlew :mobile:assembleRelease
+          -PdiplayOfficialCertSha256="${OFFICIAL_SIGNING_CERT_SHA256}"
+          -PdiplayUpdateApiBaseUrl="${DIPLAY_UPDATE_API_BASE_URL}"
           -PdiplayUpdateChannel="${CHANNEL}" -Pdiplay.analytics=umeng --build-cache --stacktrace
 
       - name: Read and verify the built version
         run: |
           APK="mobile/build/outputs/apk/release/mobile-release.apk"
           test -f "$APK" || { echo "::error::Release APK was not produced"; exit 1; }
+          BUILD_CONFIG="common/build/generated/source/buildConfig/release/com/shilapi/xcertplay/host/BuildConfig.java"
+          test -f "$BUILD_CONFIG" || { echo "::error::Release BuildConfig was not generated"; exit 1; }
+          grep -Fq "OFFICIAL_SIGNING_CERT_SHA256 = \"${OFFICIAL_SIGNING_CERT_SHA256}\"" "$BUILD_CONFIG" || {
+            echo "::error::The release BuildConfig does not contain the signing certificate digest derived from the keystore"
+            exit 1
+          }
+          grep -Fq 'UPDATE_API_BASE_URL = "https://diplay.mgulu.com"' "$BUILD_CONFIG" || {
+            echo "::error::The release BuildConfig does not use the production update API"
+            exit 1
+          }
+          APKSIGNER="$(find "${ANDROID_HOME:-${ANDROID_SDK_ROOT}}/build-tools" -mindepth 2 -maxdepth 2 -type f -name apksigner | sort -V | tail -n 1)"
+          test -n "$APKSIGNER" || { echo "::error::apksigner was not found"; exit 1; }
+          SIGNER_OUTPUT="$("$APKSIGNER" verify --print-certs -v "$APK" 2>&1)"
+          SIGNER_COUNT="$(printf '%s\n' "$SIGNER_OUTPUT" | sed -n 's/^Number of signers: //p' | head -n 1)"
+          test "$SIGNER_COUNT" = "1" || {
+            echo "::error::Release APK must have exactly one signer, found '$SIGNER_COUNT'"
+            exit 1
+          }
+          APK_CERT_SHA256="$(printf '%s\n' "$SIGNER_OUTPUT" \
+            | sed -n 's/^Signer #1 certificate SHA-256 digest: //p' \
+            | head -n 1 \
+            | tr 'A-F' 'a-f')"
+          test "$APK_CERT_SHA256" = "$OFFICIAL_SIGNING_CERT_SHA256" || {
+            echo "::error::Release APK certificate $APK_CERT_SHA256 does not match expected $OFFICIAL_SIGNING_CERT_SHA256"
+            exit 1
+          }
           AAPT="$(find "${ANDROID_HOME:-${ANDROID_SDK_ROOT}}/build-tools" -mindepth 2 -maxdepth 2 -type f -name aapt | sort -V | tail -n 1)"
           test -n "$AAPT" || { echo "::error::aapt was not found"; exit 1; }
           BADGING="$("$AAPT" dump badging "$APK")"
@@ -176,7 +224,7 @@ jobs:
           echo "APP_VERSION=$APP_VERSION" >> "$GITHUB_ENV"
           echo "VERSION_NAME=$VERSION_NAME" >> "$GITHUB_ENV"
           echo "VERSION_CODE=$VERSION_CODE" >> "$GITHUB_ENV"
-          echo "Built $VERSION_NAME ($VERSION_CODE) as $APP_VERSION"
+          echo "Built $VERSION_NAME ($VERSION_CODE) as $APP_VERSION with certificate $APK_CERT_SHA256"
 
       - name: Ensure versionCode is newer than the published release
         if: github.event_name == 'workflow_dispatch'

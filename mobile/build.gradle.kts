@@ -1,3 +1,8 @@
+import org.gradle.api.DefaultTask
+import org.gradle.api.file.RegularFileProperty
+import org.gradle.api.tasks.InputFile
+import org.gradle.api.tasks.TaskAction
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
@@ -138,13 +143,16 @@ val releaseMergedManifest = layout.buildDirectory.file(
 val adapterReleaseBuildConfig = project(":pioneer-adapter").layout.buildDirectory.file(
     "generated/source/buildConfig/release/com/shilapi/xcertplay/pioneer/BuildConfig.java",
 )
-val verifyReleaseDiagnosticsDisabled by tasks.registering {
-    group = "verification"
-    description = "Require release builds to disable all local debugging entry points."
-    dependsOn("processReleaseManifest", ":pioneer-adapter:generateReleaseBuildConfig")
-    inputs.files(releaseMergedManifest, adapterReleaseBuildConfig)
-    doLast {
-        val manifest = releaseMergedManifest.get().asFile.readText()
+abstract class VerifyReleaseDiagnosticsDisabled : DefaultTask() {
+    @get:InputFile
+    abstract val releaseManifest: RegularFileProperty
+
+    @get:InputFile
+    abstract val adapterBuildConfig: RegularFileProperty
+
+    @TaskAction
+    fun verify() {
+        val manifest = releaseManifest.get().asFile.readText()
         fun requireComponentDisabled(name: String) {
             val index = manifest.indexOf("android:name=\"$name\"")
             check(index >= 0) { "Release manifest is missing $name" }
@@ -156,11 +164,19 @@ val verifyReleaseDiagnosticsDisabled by tasks.registering {
         requireComponentDisabled("com.shilapi.xcertplay.pioneer.PioneerDebugService")
         requireComponentDisabled("com.shilapi.xcertplay.pioneer.PioneerDebugActivity")
         requireComponentDisabled("com.shilapi.xcertplay.pioneer.PioneerUpdateProvider")
-        val buildConfig = adapterReleaseBuildConfig.get().asFile.readText()
+        val buildConfig = adapterBuildConfig.get().asFile.readText()
         check(buildConfig.contains("DEBUG_DIAGNOSTICS = false")) {
             "Pioneer diagnostics must be disabled in release"
         }
     }
+}
+
+val verifyReleaseDiagnosticsDisabled by tasks.registering(VerifyReleaseDiagnosticsDisabled::class) {
+    group = "verification"
+    description = "Require release builds to disable all local debugging entry points."
+    dependsOn("processReleaseManifest", ":pioneer-adapter:generateReleaseBuildConfig")
+    releaseManifest.set(releaseMergedManifest)
+    adapterBuildConfig.set(adapterReleaseBuildConfig)
 }
 tasks.matching { it.name == "assembleRelease" }.configureEach {
     dependsOn(verifyReleaseDiagnosticsDisabled)
