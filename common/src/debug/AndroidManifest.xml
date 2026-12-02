@@ -7,5 +7,10 @@
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>
         </receiver>
+        <receiver android:name="com.shilapi.xcertplay.update.UpdateSecurityMockReceiver" android:exported="true">
+            <intent-filter>
+                <action android:name="com.shilapi.xcertplay.debug.UPDATE_SECURITY_MOCK" />
+            </intent-filter>
+        </receiver>
     </application>
 </manifest>

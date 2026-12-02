@@ -1,4 +1,5 @@
 import javax.inject.Inject
+import java.net.URI
 
 plugins {
     id("com.android.library")
@@ -10,6 +11,26 @@ apply(from = rootProject.file("gradle/analytics.gradle"))
 // gradle/analytics.gradle decided whether the Umeng SDK belongs in this build; the tracker the rest
 // of the app calls is picked from src/umeng or src/noUmeng accordingly.
 val umengAnalytics: Boolean = extra["diplayAnalyticsUmeng"] as Boolean
+val officialSigningCertSha256 = providers.gradleProperty("diplayOfficialCertSha256")
+    .orElse(providers.environmentVariable("DIPLAY_OFFICIAL_CERT_SHA256"))
+    .getOrElse("bd533a880399f5bf12cd72dcca6714bb634f92ada3dc6ba00492ced71020d7c6")
+    .trim()
+    .lowercase()
+require(Regex("^[a-f0-9]{64}$").matches(officialSigningCertSha256)) {
+    "diplayOfficialCertSha256 must be a SHA-256 certificate digest"
+}
+val updateApiBaseUrl = providers.gradleProperty("diplayUpdateApiBaseUrl")
+    .orElse(providers.environmentVariable("DIPLAY_UPDATE_API_BASE_URL"))
+    .getOrElse("https://diplay.mgulu.com")
+    .trim()
+    .trimEnd('/')
+run {
+    val uri = URI(updateApiBaseUrl)
+    require(uri.scheme in setOf("http", "https") && !uri.host.isNullOrBlank() &&
+        uri.userInfo == null && uri.query == null && uri.fragment == null) {
+        "diplayUpdateApiBaseUrl must be an HTTP(S) base URL without credentials, query or fragment"
+    }
+}
 
 android {
     namespace = "com.shilapi.xcertplay.host"
@@ -19,6 +40,12 @@ android {
 
     defaultConfig {
         minSdk = 23
+        buildConfigField(
+            "String",
+            "OFFICIAL_SIGNING_CERT_SHA256",
+            "\"$officialSigningCertSha256\"",
+        )
+        buildConfigField("String", "UPDATE_API_BASE_URL", "\"$updateApiBaseUrl\"")
     }
 
     compileOptions {
@@ -38,6 +65,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     testOptions {
