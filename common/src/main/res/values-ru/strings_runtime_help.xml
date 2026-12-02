@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="airplay_session_timeout">Истекло время настройки сеанса CarPlay</string>
+    <string name="airplay_first_frame_timeout">Экран CarPlay не запустился вовремя</string>
+    <string name="connection_help_camry_hotspot_band_conflict">Отключите текущую точку доступа автомобиля и повторите попытку, чтобы DiPlay могла запустить точку доступа 5 ГГц.</string>
+</resources>

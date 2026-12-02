@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="official_notice_title">إشعار المصدر الرسمي والدفع</string>
+    <string name="official_notice_body_intro">هذا البرنامج هو إصدار تكييف لملاحة Camry A استنادًا إلى مشروع DiPlay.</string>
+    <string name="official_notice_body_copyright">حقوق النشر مملوكة لمشروع DiPlay ومطوريه. الاستخدام مجاني.</string>
+    <string name="official_notice_body_terms">القناة الرسمية مجانية ولا توفر إصدارات مدفوعة أو رموز تفعيل. إعادة البيع المدفوعة على منصات مثل Xianyu وDouyin وXiaohongshu ليست قناة رسمية. توخَّ الحذر ولا تدفع.</string>
+    <string name="official_notice_body_privacy">قد تحتوي النسخ المعدلة أو المقرصنة من مصادر غير معروفة على برامج ضارة وت exposes بياناتك الشخصية.</string>
+    <string name="official_notice_website">الموقع الرسمي: https://diplay.mgulu.com</string>
+    <string name="official_notice_qr_hint">امسح الرمز لزيارة الموقع الرسمي</string>
+    <string name="official_notice_ack_seconds">فهمت (%1$d ث)</string>
+    <string name="official_notice_ack">فهمت</string>
+    <string name="official_notice_never_again">عدم الإظهار مرة أخرى</string>
+</resources>

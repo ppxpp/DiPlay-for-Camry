@@ -2,8 +2,14 @@
 <resources>
     <string name="settings_camry_hotspot_retention_title">Ritenzione dell’hotspot wireless</string>
     <string name="settings_camry_hotspot_retention_description">Dopo la disconnessione mantiene attivo l’hotspot dell’unità per il tempo scelto, così una riconnessione rapida lo riutilizza; 0 lo spegne subito.</string>
-    <string name="settings_camry_hotspot_retention_immediate">Spegni subito</string>
     <string name="settings_camry_hotspot_retention_seconds">%1$d secondi</string>
+    <string name="settings_camry_hotspot_retention_mode_title">Hotspot dopo la disconnessione di CarPlay</string>
+    <string name="settings_camry_hotspot_retention_mode_off">Spegni subito (uso minimo dell’hotspot)</string>
+    <string name="settings_camry_hotspot_retention_mode_timed">Mantieni per un po’ (equilibrio tra velocità e uso)</string>
+    <string name="settings_camry_hotspot_retention_mode_never">Mantieni attivo (riconnessione più rapida; si avvia in modalità hotspot dopo il riavvio)</string>
+    <string name="settings_camry_hotspot_retention_summary_immediate">L’hotspot si spegne dopo la disconnessione di CarPlay</string>
+    <string name="settings_camry_hotspot_retention_summary_seconds">L’hotspot resta attivo per %1$d secondi dopo la disconnessione di CarPlay</string>
+    <string name="settings_camry_hotspot_retention_summary_never">L’hotspot resta attivo dopo la disconnessione di CarPlay</string>
     <string name="waiting_vehicle_bluetooth">In attesa che iPhone si connetta al Bluetooth dell’auto</string>
     <string name="vehicle_bluetooth_connect_hint">In attesa del Bluetooth</string>
     <string name="vehicle_bluetooth_missing_hint">Bluetooth non connesso. Connetti e riprova.</string>
