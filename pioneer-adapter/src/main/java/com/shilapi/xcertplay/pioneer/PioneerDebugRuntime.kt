@@ -28,6 +28,9 @@ object PioneerDebugRuntime {
     @Volatile var microphoneUplinkState = "{}"
     @Volatile var siriTestState = "{}"
     @Volatile var control: ((String) -> Unit)? = null
+    /** 探针扩展：LAN 调试服务的 probe-cmd 处理器；未注册时命令不可用。 */
+    @Volatile var camryWirelessEvidence: ((String, String) -> Unit)? = null
+    @Volatile var probeCommand: ((String, JSONObject) -> JSONObject)? = null
     @Volatile var hostState: (() -> JSONObject)? = null
     @Volatile var videoSettings: ((JSONObject) -> JSONObject)? = null
     @Volatile var videoGesture: ((String) -> JSONObject)? = null
@@ -58,7 +61,8 @@ object PioneerDebugRuntime {
     private val logLock = Any()
 
     fun automaticStartEnabled(context: Context): Boolean =
-        context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
+        BuildConfig.DEBUG_DIAGNOSTICS &&
+            context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
 
     fun start(context: Context) {
         check(automaticStartEnabled(context)) { "LAN diagnostics are available only in debug builds" }
@@ -66,6 +70,7 @@ object PioneerDebugRuntime {
     }
     fun logFile(context: Context) = File(context.filesDir, "pioneer-debug/adapter.log")
     fun log(context: Context, message: String) {
+        if (!automaticStartEnabled(context)) return
         val safe = redact(message) ?: return
         android.util.Log.i("PioneerDebug", safe)
         synchronized(logLock) {

@@ -8,6 +8,16 @@ android {
     buildFeatures { buildConfig = true }
     namespace = "com.shilapi.xcertplay.pioneer"
     compileSdk = 37
+    buildTypes {
+        debug {
+            buildConfigField("boolean", "DEBUG_DIAGNOSTICS", "true")
+            manifestPlaceholders["debugDiagnosticsEnabled"] = "true"
+        }
+        release {
+            buildConfigField("boolean", "DEBUG_DIAGNOSTICS", "false")
+            manifestPlaceholders["debugDiagnosticsEnabled"] = "false"
+        }
+    }
     defaultConfig {
         minSdk = 23; consumerProguardFiles("consumer-rules.pro")
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }

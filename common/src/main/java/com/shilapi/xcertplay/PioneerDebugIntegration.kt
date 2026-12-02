@@ -20,6 +20,7 @@ internal object PioneerDebugIntegration {
 
     fun ensure(context: Context) {
         val app = context.applicationContext
+        if (!PioneerDebugRuntime.automaticStartEnabled(app)) return
         if (cacheCleanupStarted.compareAndSet(false, true)) {
             Thread({
                 runCatching {
@@ -69,6 +70,7 @@ internal object PioneerDebugIntegration {
     fun attachHost(activity: Activity, state: () -> JSONObject, retryVpn: () -> Unit,
                    videoGesture: (String) -> JSONObject, videoTap: (JSONObject) -> JSONObject, videoSnapshot: () -> ByteArray,
                    hostUi: (String) -> JSONObject) {
+        if (!PioneerDebugRuntime.automaticStartEnabled(activity)) return
         ensure(activity)
         host = WeakReference(activity)
         retry = retryVpn
