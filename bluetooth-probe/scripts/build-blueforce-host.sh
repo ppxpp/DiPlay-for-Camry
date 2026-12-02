@@ -13,3 +13,5 @@ mkdir -p "$probe_output"
 "$probe_sdk_dir/ndk/28.2.13676358/toolchains/llvm/prebuilt/$probe_host/bin/armv7a-linux-androideabi23-clang" \
   -fPIE -pie -O2 -Wall -Wextra -Werror "$probe_root/bluetooth-probe/src/main/cpp/pioneer_callback_repair.c" \
   -o "$probe_output/blueforce-callback-repair"
+
+bash "$probe_root/bluetooth-probe/scripts/build-iap-auth-chip.sh" "$probe_output"

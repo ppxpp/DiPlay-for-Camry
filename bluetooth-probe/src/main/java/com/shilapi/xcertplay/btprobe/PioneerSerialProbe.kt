@@ -74,13 +74,13 @@ internal class PioneerSerialProbe(
                     owned = false
                 }
             }
-            val mask = binder.output(81, device.handle) ?: error("配置回读失败")
+            val mask = if (prepare) (binder.output(81, device.handle) ?: error("配置回读失败")) else checkNotNull(original)
             check(mask and 0xf0 != 0) { "目标没有串口配置位；使用单设备临时配置测试" }
             check(paired.filter { it.handle != device.handle }.all {
                 (binder.output(81, it.handle) ?: error("其他设备配置未知")) and 0xf0 == 0
             }) { "存在其他串口候选，无法保证 index0 选中目标" }
             check(adapter.query("getSppEnableApple") == true) { "系统 Apple 串口开关关闭；未修改全局开关" }
-            check(idle()) { "连接前串口已被占用" }
+            // 上面只有只读查询；首个 idle() 已确认端口空闲，不重复 9 次 134 查询。
             check(!cancelled.get()) { "测试已停止" }
             log("连接前回调统计 ${PioneerBlueforceNative.stats()}；清空旧流，避免配置阶段残留字节")
             check(PioneerBlueforceNative.close() == 0) { "连接前注销失败" }
@@ -165,7 +165,7 @@ internal class PioneerSerialProbe(
             check(cleanup || !cancelled.get()) { "测试已停止：$description" }
             if (ready()) return
             check(SystemClock.elapsedRealtime() < end) { "$description 超时" }
-            Thread.sleep(250)
+            Thread.sleep(50)
         }
     }
 }

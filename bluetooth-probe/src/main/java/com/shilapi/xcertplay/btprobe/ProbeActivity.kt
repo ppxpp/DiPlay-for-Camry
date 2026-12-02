@@ -19,8 +19,24 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 /** 1280×720 横屏：左侧步骤，右侧证据；设备选择和报告独立于主 DiPlay。 */
 class ProbeActivity : Activity() {
+    companion object {
+        /** 交接流程是否正在执行（看门狗据此避免重复拉起）。 */
+        @Volatile var flowRunning = false
+        private const val UI_LOG_CHARACTERS = 6_000
+        private const val UI_LOG_REFRESH_MILLIS = 750L
+    }
+
     private val worker = Executors.newSingleThreadExecutor()
     private val cancelled = AtomicBoolean(false)
+    private val renderScheduled = AtomicBoolean(false)
+    private val uiFirstDrawn = AtomicBoolean(false)
+    private val renderReport = Runnable {
+        renderScheduled.set(false)
+        if (!isDestroyed && uiFirstDrawn.get() && ::output.isInitialized) {
+            output.text = report.read().takeLast(UI_LOG_CHARACTERS)
+            logScroll.post { if (!isDestroyed) logScroll.fullScroll(View.FOCUS_DOWN) }
+        }
+    }
     private lateinit var report: ProbeReport
     private lateinit var output: TextView
     private lateinit var logScroll: ScrollView
@@ -36,6 +52,8 @@ class ProbeActivity : Activity() {
     private var adapterAvailable = false
     private var busy = false
     private var receiverRegistered = false
+    private val activityId = java.util.UUID.randomUUID().toString()
+    private val sessionId = java.util.UUID.randomUUID().toString()
     private val events = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (intent == null) return
@@ -47,22 +65,143 @@ class ProbeActivity : Activity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        val enteredAt = android.os.SystemClock.elapsedRealtime()
         super.onCreate(savedInstanceState)
+        val desktopReady = ProbeDesktopGate.readyThisBoot(this)
+        val gateCheckedAt = android.os.SystemClock.elapsedRealtime()
+        val entry = ProbeTimeline.marker("APP_ONCREATE_ENTER", enteredAt, sessionId, activityId,
+            "entryKind=${if (!desktopReady) "deferred" else if (savedInstanceState != null) "recreate" else "launch"} " +
+                "recreated=${savedInstanceState != null} desktopAccepted=$desktopReady")
+        ChannelProbeLog.log(this, entry)
+        val gateMarker = ProbeTimeline.marker(
+            if (desktopReady) "APP_DESKTOP_ACCEPTED" else "APP_DESKTOP_DEFERRED",
+            gateCheckedAt, sessionId, activityId, "source=onCreate")
+        ChannelProbeLog.log(this, gateMarker)
+        ProbeWatchdog.schedule(this)
+        if (!desktopReady) {
+            ProbeTimeline.rememberDeferred(entry)
+            ProbeTimeline.rememberDeferred(gateMarker)
+            ChannelProbeLog.log(this, "DESKTOP_GATE_DEFER 外部启动已接收；等待本次开机完成及动画停止，不展示测试界面或连接")
+            ProbeDesktopGate.request(this, intent)
+            finish()
+            val returnedAt = android.os.SystemClock.elapsedRealtime()
+            val returned = ProbeTimeline.marker("APP_ONCREATE_RETURN", returnedAt, sessionId, activityId,
+                "desktopAccepted=false entryKind=deferred")
+            ChannelProbeLog.log(this, returned)
+            ProbeTimeline.rememberDeferred(returned)
+            return
+        }
+        // Root startup is needed by hotspot post-configuration and Bluetooth diagnostics.
+        // Overlap its cold launch with UI/device preparation, after the boot readiness proof. All
+        // class/file/bootstrap work stays on this worker; the shared owner deduplicates it.
+        val app = applicationContext
+        Thread({
+            ChannelProbeLog.log(app, "ROOT_PREWARM_BEGIN source=desktop_ready_activity")
+            runCatching { com.shilapi.xcertplay.pioneer.PioneerRootSession.start(app) }
+                .onSuccess { ChannelProbeLog.log(app, "ROOT_PREWARM_SUBMITTED source=desktop_ready_activity（请求已提交，非就绪判定）") }
+                .onFailure { ChannelProbeLog.log(app, "ROOT_PREWARM_FAILED ${it.javaClass.simpleName}（热点序列仍保留原有启动/兜底）") }
+        }, "probe-desktop-root-warm").apply { isDaemon = true; start() }
+        requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
         report = ProbeReport(this)
+        (ProbeTimeline.earlyMarkers() + listOf(entry, gateMarker)).forEach { report.append(it) }
         PioneerBlueforceNative.configure(this, ::record)
         window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         buildUi()
         record("新测试会话 uid=${Process.myUid()} pid=${Process.myPid()}；历史日志仅供回溯")
-        runCatching { pioneer.initialize() }.onSuccess { adapterAvailable = true }
-            .onFailure { stage(0, "阻塞：没有可用先锋 SDK；${message(it)}") }
         registerEvents()
-        refreshDevices()
+        refreshDevices(if (autoConnectOnLaunch() && ProbeHotspotControl.automaticAllowed(this) && !intent.hasExtra("probe_action") && !uiOnlyThisBoot(intent)) {
+            { if (!isDestroyed) autoConnectFlow() }
+        } else null)
         dispatchProbeIntent(intent)
+        ProbeRemote.start(this)
+        record("局域网调试服务已启动（8721/9911/9912）")
+        val returnedAt = android.os.SystemClock.elapsedRealtime()
+        val returned = ProbeTimeline.marker("APP_ONCREATE_RETURN", returnedAt, sessionId, activityId,
+            "desktopAccepted=true recreated=${savedInstanceState != null}")
+        ChannelProbeLog.log(this, returned)
+        report.append(returned)
+    }
+
+    private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+
+    private fun uiOnlyThisBoot(command: Intent): Boolean {
+        if (!command.getBooleanExtra("probe_ui_only", false)) return false
+        val boot = runCatching { java.io.File("/proc/sys/kernel/random/boot_id").readText().trim() }.getOrNull()
+        // Recent-task restoration can retain Intent extras across a reboot.
+        return ProbeDesktopPolicy.sameBoot(command.getStringExtra("probe_ui_only_boot_id"), boot)
+    }
+
+    fun autoConnectOnLaunch(): Boolean =
+        getSharedPreferences("carplay-probe-auto", MODE_PRIVATE).getBoolean("connect_on_launch", true)
+
+    fun setAutoConnectOnLaunch(enabled: Boolean) {
+        getSharedPreferences("carplay-probe-auto", MODE_PRIVATE).edit()
+            .putBoolean("connect_on_launch", enabled).apply()
+    }
+
+    /** 模拟用户开机自动连接：起热点（与 boot 序列互斥 + 租约锁）→ 选 iPhone → 完整蓝牙交接。 */
+    private fun autoConnectFlow() {
+        if (!ProbeHotspotControl.automaticAllowed(this)) { record("用户关闭热点或正在操作开关，跳过自动连接"); return }
+        if (busy) { mainHandler.postDelayed({ if (!isDestroyed) autoConnectFlow() }, 3_000); return }
+        runTest {
+            record("自动连接流程：热点准备（单飞）与蓝牙识别认证并行 → 就绪后下发 Wi-Fi 参数")
+            val monitor = HotspotArbitrationProbe.startMonitor(this) { record(it) }
+            try {
+                val device = awaitAutoConnectDevice()
+                getSharedPreferences("carplay-probe-auto", MODE_PRIVATE).edit()
+                    .putString("last_address", device.address).apply()
+                record("自动连接：目标=${device.name} ${device.address}")
+                val verified = fullCarPlay(device, false, CarPlayProbeSettings("", "", true))
+                record("自动连接流程结束：以 bluetoothWorkVerified 与分阶段证据为准")
+                if (verified) {
+                    ProbeWatchdog.markSuccess(this)
+                    record("看门狗：本轮交接成功标记已更新")
+                } else {
+                    record("看门狗：本轮未达 bluetoothWorkVerified，不标记成功（看门狗将继续重试）")
+                }
+                // 芯片探测放交接之后：不阻塞连接建立（探测耗时 ~60s，仅做记录）。
+                if (this.getSharedPreferences("carplay-channel-probe", Context.MODE_PRIVATE).getBoolean("chip_probe_enabled", true)) {
+                val chip = IapAuthChipProbe.run(this, ::record)
+                IapAuthChipProbe.saveResult(this, chip)
+                record(chip)
+                record("MFi 后端决策：芯片=${if (IapAuthChipProbe.chipOk(chip)) "可用（记录，待 Phase 2 接入）" else "不可达/未验证"} → 本次交接已用内置 MFi 兜底")
+                }
+            } finally {
+                runCatching { monitor.close() }
+            }
+        }
+    }
+    private fun awaitAutoConnectDevice(): PairedDevice {
+        val target = getSharedPreferences("carplay-probe-auto", MODE_PRIVATE).getString("last_address", null)
+        val deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(360)
+        var lastState = ""
+        while (true) {
+            check(!cancelled.get() && System.nanoTime() < deadline) { "等待蓝牙平台及目标配对就绪超时或取消" }
+            val spp = pioneer.query("getSppEnableApple") == true
+            val pairedNow = if (spp) pioneer.paired() else emptyList()
+            val device = if (!target.isNullOrBlank()) pairedNow.firstOrNull { it.address.equals(target, true) }
+                else pairedNow.firstOrNull { it.name.contains("iPhone", true) || it.name.contains("Apple", true) }
+            if (device != null) {
+                record("BT_PLATFORM_READY monoMs=${android.os.SystemClock.elapsedRealtime()}")
+                return device
+            }
+            val state = "spp=$spp targetPaired=${device != null}"
+            if (state != lastState) { record("BT_PLATFORM_WAIT $state"); lastState = state }
+            Thread.sleep(500)
+        }
     }
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        if (!ProbeDesktopGate.readyThisBoot(this)) {
+            ProbeDesktopGate.request(this, intent)
+            finish()
+            return
+        }
         setIntent(intent)
         dispatchProbeIntent(intent)
+        if (!intent.hasExtra("probe_action") && !uiOnlyThisBoot(intent) && autoConnectOnLaunch() && ProbeHotspotControl.automaticAllowed(this) && !busy) {
+            mainHandler.post { if (!isDestroyed && !busy) autoConnectFlow() }
+        }
     }
     private fun dispatchProbeIntent(command: Intent) {
         val action = command.getStringExtra("probe_action") ?: return
@@ -75,15 +214,20 @@ class ProbeActivity : Activity() {
                     record("ADB 技术验证 action=$action")
                     when (action) {
                         "wifi_hotspot_diag", "wifi_hotspot_start", "wifi_hotspot_5g", "wifi_hotspot_status", "wifi_hotspot_stop", "wifi_hotspot_firewall" -> {
-                            val mode = when (action) {
-                                "wifi_hotspot_firewall" -> HotspotProbeAction.FIREWALL
-                                "wifi_hotspot_start" -> HotspotProbeAction.START
-                                "wifi_hotspot_5g" -> HotspotProbeAction.FIVE_GHZ
-                                "wifi_hotspot_stop" -> HotspotProbeAction.STOP
-                                "wifi_hotspot_status" -> HotspotProbeAction.STATUS
-                                else -> HotspotProbeAction.DIAG
+                            val result = when (action) {
+                                "wifi_hotspot_firewall" -> runCatching { DiPlayRoot.firewall(this@ProbeActivity, ::record) { cancelled.get() } }
+                                "wifi_hotspot_start" -> runCatching {
+                                    ProbeHotspotControl.request(this@ProbeActivity,true,log=::record)
+                                    "开启请求已保存，后台处理；以实际热点状态为准"
+                                }
+                                "wifi_hotspot_5g" -> runCatching { DiPlayRoot.fiveGhz(this@ProbeActivity, ::record) { cancelled.get() } }
+                                "wifi_hotspot_stop" -> runCatching {
+                                    ProbeHotspotControl.request(this@ProbeActivity,false,{ cancelled.set(true) },::record)
+                                    "关闭请求已保存，后台处理；以实际热点状态为准"
+                                }
+                                else -> runCatching { DiPlayRoot.status(this@ProbeActivity, ::record) { cancelled.get() } }
                             }
-                            record(RootCommand(this@ProbeActivity, ::record).run(mode))
+                            record(result.fold(onSuccess = { it }, onFailure = { "热点动作失败: ${it.message}" }))
                         }
                         "bluetooth" -> inspect(commandTarget(command))
                         "blueforce_callback_audit" -> PioneerCallbackRepair(this@ProbeActivity,cancelled,::record).audit()
@@ -91,7 +235,7 @@ class ProbeActivity : Activity() {
                         "blueforce_restore_profile" -> PioneerSerialProbe(this@ProbeActivity,pioneer,cancelled,::record)
                             .restoreProfile(commandTarget(command),command.getIntExtra("profile_mask",-1))
                         "blueforce_observe" -> serial(commandTarget(command), false)
-                        "blueforce_carplay", "blueforce_prepare_carplay", "blueforce_prepare_carplay_ap" -> fullCarPlay(commandTarget(command),
+                        "blueforce_carplay", "blueforce_carplay_ap", "blueforce_prepare_carplay", "blueforce_prepare_carplay_ap" -> fullCarPlay(commandTarget(command),
                             action.startsWith("blueforce_prepare_carplay"), commandSettings(command))
                         "blueforce_iap2" -> serial(commandTarget(command), true)
                         "blueforce_prepare_iap2" -> serial(commandTarget(command), true, true)
@@ -124,6 +268,136 @@ class ProbeActivity : Activity() {
         }
         val leftScroll = ScrollView(this).apply { addView(left) }
         columns.addView(leftScroll, LinearLayout.LayoutParams(0, -1, 0.38f))
+        left.addView(Button(this).apply {
+            text = "▶ ADB 开关 / CarPlay 通道探针（重启后点这里开 ADB）"
+            isAllCaps = false
+            textSize = 19f
+            setTextColor(Color.WHITE)
+            setBackgroundColor(Color.rgb(16, 110, 56))
+            setOnClickListener { startActivity(Intent(this@ProbeActivity, ChannelProbeActivity::class.java)) }
+        }, LinearLayout.LayoutParams(-1, dp(76)))
+        // Keep recovery available even while the test worker is busy or blocked.
+        left.addView(Button(this).apply {
+            text = "结束测试 APP 进程（手动重试）"
+            isAllCaps = false
+            textSize = 17f
+            setTextColor(Color.WHITE)
+            setBackgroundColor(Color.rgb(150, 45, 40))
+            setOnClickListener {
+                record("MANUAL_PROCESS_EXIT 用户结束当前测试 APP 进程，重新打开后可重试")
+                cancelled.set(true)
+                Process.killProcess(Process.myPid())
+            }
+        }, LinearLayout.LayoutParams(-1, dp(56)))
+        val autoButton = Button(this).apply {
+            isAllCaps = false
+            textSize = 17f
+            setOnClickListener {
+                val next = !autoConnectOnLaunch()
+                setAutoConnectOnLaunch(next)
+                text = if (next) "启动自动连接：开（模拟开机自连）" else "启动自动连接：关"
+                record("启动自动连接 -> $next")
+            }
+        }
+        autoButton.text = if (autoConnectOnLaunch()) "启动自动连接：开（模拟开机自连）" else "启动自动连接：关"
+        left.addView(autoButton, LinearLayout.LayoutParams(-1, dp(56)))
+        val hotspotSwitch = Switch(this).apply {
+            text="车机热点（记住开关，开机恢复）"
+            isChecked=ProbeHotspotControl.enabled(this@ProbeActivity)
+            setTextColor(Color.WHITE)
+        }
+        val hotspotState=label("实际热点：${HotspotArbitrationProbe.apStateName(HotspotArbitrationProbe.apState(this))}；关闭后将停止自动连接",13f)
+        left.addView(hotspotSwitch,LinearLayout.LayoutParams(-1,dp(56)))
+        left.addView(hotspotState)
+        val retryHotspot=Button(this).apply { text="重试当前热点开关"; isAllCaps=false }
+        left.addView(retryHotspot,LinearLayout.LayoutParams(-1,dp(48)))
+        val applyHotspotSwitch: (Boolean) -> Unit = { on ->
+            hotspotSwitch.isEnabled=false
+            retryHotspot.isEnabled=false
+            hotspotState.text=if(on) "正在开启热点…" else "关闭选择已保存，等待当前操作结束…"
+            runCatching {
+                ProbeHotspotControl.request(this,on,{ cancelled.set(true) },::record) { failure ->
+                    runOnUiThread {
+                        if(!isDestroyed) {
+                            hotspotSwitch.isEnabled=true
+                            retryHotspot.isEnabled=true
+                            hotspotSwitch.isChecked=ProbeHotspotControl.enabled(this)
+                            hotspotState.text="实际热点：${HotspotArbitrationProbe.apStateName(HotspotArbitrationProbe.apState(this))}；"+
+                                (failure?.let { "操作未完成：${message(it)}" } ?: if(on) "已开启" else "已关闭，看门狗不会代开")
+                        }
+                    }
+                }
+            }.onFailure {
+                hotspotSwitch.isEnabled=true
+                retryHotspot.isEnabled=true
+                hotspotSwitch.isChecked=ProbeHotspotControl.enabled(this)
+                hotspotState.text="操作未提交：${message(it)}"
+            }
+        }
+        hotspotSwitch.setOnClickListener { applyHotspotSwitch(hotspotSwitch.isChecked) }
+        retryHotspot.setOnClickListener { applyHotspotSwitch(ProbeHotspotControl.enabled(this)) }
+        val keepMode = Switch(this).apply {
+            text = "保持热点模式（断开后不切回 STA）"
+            isChecked = ProbeHotspotRetention.keep(this@ProbeActivity)
+            setTextColor(Color.WHITE)
+            setOnClickListener {
+                runCatching { ProbeHotspotRetention.setKeep(this@ProbeActivity, isChecked) }
+                    .onSuccess { record("热点保留模式=$isChecked；已断开时关闭则立即切回STA，连接中关闭则断开后计时") }
+                    .onFailure { record("保留策略设置失败：${message(it)}"); isChecked = ProbeHotspotRetention.keep(this@ProbeActivity) }
+            }
+        }
+        left.addView(keepMode, LinearLayout.LayoutParams(-1, dp(64)))
+        val retentionDuration = Button(this).apply { isAllCaps = false }
+        fun updateRetentionDuration() { retentionDuration.text = "关闭保持模式后，断开保留：${ProbeHotspotRetention.seconds(this)} 秒" }
+        updateRetentionDuration()
+        retentionDuration.setOnClickListener {
+            val values = intArrayOf(0, 10, 20, 30, 60)
+            val labels = values.map { if (it == 0) "立即切回 STA" else "$it 秒" }.toTypedArray()
+            android.app.AlertDialog.Builder(this).setTitle("断开后的热点保留时长")
+                .setSingleChoiceItems(labels, values.indexOf(ProbeHotspotRetention.seconds(this))) { dialog, which ->
+                    ProbeHotspotRetention.setSeconds(this, values[which]); updateRetentionDuration(); dialog.dismiss()
+                    record("热点保留时长=${values[which]}秒，下次断开生效")
+                }.setNegativeButton("取消", null).show()
+        }
+        left.addView(retentionDuration, LinearLayout.LayoutParams(-1, dp(56)))
+        val directFive = CheckBox(this).apply {
+            text="首次直启5GHz（实验，下一次冷启动验证）"
+            isChecked=ProbeHotspotControl.directFirstFive(this@ProbeActivity)
+            setTextColor(Color.WHITE)
+            setOnClickListener { view ->
+                val button=view as CheckBox
+                val on=button.isChecked
+                runCatching { ProbeHotspotControl.setDirectFirstFive(this@ProbeActivity,on) }
+                    .onSuccess { record("首次5GHz实验=$on；仅下次热点创建尝试，暖复用不算验证通过") }
+                    .onFailure { record("直启实验未切换：${message(it)}"); button.isChecked=!on }
+            }
+        }
+        left.addView(directFive,LinearLayout.LayoutParams(-1,dp(64)))
+        buttons.add(directFive)
+        val hotspotPath = Button(this).apply { isAllCaps = false; textSize = 15f }
+        fun updateHotspotPath() {
+            hotspotPath.text = when (ChannelProbes.bootStrategy(this)) {
+                ChannelProbes.SYSTEM_AP_EARLY -> "热点：提前请求 AP 实验（点击切被动对照）"
+                ChannelProbes.SYSTEM_AP_OBSERVE -> "热点：系统自启被动对照（点击切旧兜底）"
+                else -> "热点：旧兜底策略（点击切提前请求 AP 实验）"
+            }
+        }
+        updateHotspotPath()
+        hotspotPath.setOnClickListener {
+            runCatching {
+                val next = when (ChannelProbes.bootStrategy(this)) {
+                    ChannelProbes.SYSTEM_AP_EARLY -> ChannelProbes.SYSTEM_AP_OBSERVE
+                    ChannelProbes.SYSTEM_AP_OBSERVE -> ChannelProbes.previousBootStrategy(this)
+                    else -> ChannelProbes.SYSTEM_AP_EARLY
+                }
+                ChannelProbes.setBootStrategy(this, next)
+                updateHotspotPath()
+                directFive.isChecked=ProbeHotspotControl.directFirstFive(this)
+                record("热点路径已保存：$next；下一次连接生效")
+            }.onFailure { record("热点路径未切换：${message(it)}") }
+        }
+        left.addView(hotspotPath, LinearLayout.LayoutParams(-1, dp(64)))
+        buttons.add(hotspotPath)
         devices = Spinner(this).apply { setBackgroundColor(Color.rgb(225, 231, 239)) }
         left.addView(devices, LinearLayout.LayoutParams(-1, dp(48)))
         button(left, "刷新已配对设备") { refreshDevices() }
@@ -171,11 +445,9 @@ class ProbeActivity : Activity() {
         button(left, "基础排查：仅验证 iAP2 link") { runSelected { serial(it, true) } }
         button(left, "基础排查：临时配置并验证 link") { runSelected { serial(it, true, true) } }
         button(left, "车机自身热点 → 完整蓝牙交接") { runSelected { fullCarPlay(it,true,CarPlayProbeSettings("","",true)) } }
-        button(left, "车机热点：启动（root）") { runTest { record(RootCommand(this, ::record).run(HotspotProbeAction.START)) } }
-        button(left, "车机热点：切换5GHz（root）") { runTest { record(RootCommand(this, ::record).run(HotspotProbeAction.FIVE_GHZ)) } }
-        button(left, "车机热点：状态（root）") { runTest { record(RootCommand(this, ::record).run(HotspotProbeAction.STATUS)) } }
-        button(left, "车机热点：放行专用AP接口（root）") { runTest { record(RootCommand(this, ::record).run(HotspotProbeAction.FIREWALL)) } }
-        button(left, "车机热点：停止并清理（root）") { runTest { record(RootCommand(this, ::record).run(HotspotProbeAction.STOP)) } }
+        button(left, "车机热点：切换5GHz（root）") { runTest { record(DiPlayRoot.fiveGhz(this, ::record) { cancelled.get() }) } }
+        button(left, "车机热点：状态（root）") { runTest { record(DiPlayRoot.status(this, ::record) { cancelled.get() }) } }
+        button(left, "车机热点：放行专用AP接口（root）") { runTest { record(DiPlayRoot.firewall(this, ::record) { cancelled.get() }) } }
         button(left, "读取音源 / 音频通道清单") { runTest {
             AudioChannelProbe(this, ::record, cancelled).inventory()
         } }
@@ -201,12 +473,38 @@ class ProbeActivity : Activity() {
             runCatching { report.clear(); output.text = report.read() }
                 .onFailure { Toast.makeText(this@ProbeActivity, message(it), Toast.LENGTH_LONG).show() }
         } }, LinearLayout.LayoutParams(0, dp(48), 1f))
-        output = label(report.read(), 14f).apply {
+        output = label("正在读取设备，日志稍后显示…", 14f).apply {
             setTextIsSelectable(true)
             typeface = android.graphics.Typeface.MONOSPACE
         }
         logScroll = ScrollView(this).apply { addView(output) }
         right.addView(logScroll, LinearLayout.LayoutParams(-1, 0, 1f))
+        val firstDraw = AtomicBoolean(false)
+        val drawListener = object : android.view.ViewTreeObserver.OnDrawListener {
+            override fun onDraw() {
+                if (!firstDraw.compareAndSet(false, true)) return
+                val drawnAt = android.os.SystemClock.elapsedRealtime()
+                val marker = ProbeTimeline.marker("PROBE_UI_FIRST_DRAW", drawnAt, sessionId, activityId,
+                    "source=onDraw desktopAccepted=true")
+                root.post {
+                    root.viewTreeObserver.removeOnDrawListener(this)
+                    if (isDestroyed) return@post
+                    report.append(marker)
+                    uiFirstDrawn.set(true)
+                    scheduleReportRender()
+                    val app = applicationContext
+                    Thread({ ChannelProbeLog.log(app, marker) }, "probe-first-draw-log")
+                        .apply { isDaemon = true; start() }
+                }
+            }
+        }
+        root.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(view: View) {
+                view.viewTreeObserver.addOnDrawListener(drawListener)
+                view.removeOnAttachStateChangeListener(this)
+            }
+            override fun onViewDetachedFromWindow(view: View) = Unit
+        })
         setContentView(root)
     }
     private fun label(value: String, size: Float) = TextView(this).apply {
@@ -226,7 +524,13 @@ class ProbeActivity : Activity() {
         runCatching { selected() }.onSuccess { target -> runTest { action(target) } }
             .onFailure { record("未开始测试：${message(it)}") }
     }
-    private fun refreshDevices() = runTest {
+    private fun refreshDevices(onFinished: (() -> Unit)? = null) = runTest(onFinished) {
+        // Vendor Binder initialization can block for seconds. Let the desktop-gated UI draw
+        // first, while keeping all connection buttons behind the existing busy/ready state.
+        if (!adapterAvailable) {
+            pioneer.initialize()
+            adapterAvailable = true
+        }
         check(adapterAvailable) { "这台设备没有可用先锋 SDK；需在先锋车机验证" }
         val found = pioneer.paired()
         runOnUiThread {
@@ -237,21 +541,23 @@ class ProbeActivity : Activity() {
         record("读取已配对设备 ${found.size} 个：${found.joinToString()}")
         record("报告为本 APK 新 UID 的结果；不继承上一 APK 的权限验证结论")
     }
-    private fun runTest(action: () -> Unit) {
+    private fun runTest(onFinished: (() -> Unit)? = null, action: () -> Unit) {
         if (busy) return
-        busy = true; cancelled.set(false)
+        busy = true; cancelled.set(false); flowRunning = true
         buttons.forEach { it.isEnabled = false }; devices.isEnabled = false
         listOf(hotspotSsid,hotspotPassword,originalProfile).forEach { it.isEnabled=false }
         status.text = "测试中 · 结果会自动保存"
         worker.execute {
             try { action() }
-            catch (failure: Throwable) { record("测试未完成：${message(failure)}") }
+            catch (failure: Throwable) { record("TEST_ERROR monoMs=${android.os.SystemClock.elapsedRealtime()} ${message(failure)}"); record("测试未完成：${message(failure)}") }
             finally { runOnUiThread {
+                flowRunning = false
                 if (!isDestroyed) {
                     busy = false
                     buttons.forEach { it.isEnabled = true }; devices.isEnabled = true
                     listOf(hotspotSsid,hotspotPassword,originalProfile).forEach { it.isEnabled=true }
                     status.text = "本轮结束 · 请查看各步骤证据"
+                    onFinished?.invoke()
                 }
             } }
         }
@@ -300,19 +606,55 @@ class ProbeActivity : Activity() {
         }.onFailure { record("未开始测试：${message(it)}") }
     }
     private fun commandSettings(command: Intent): CarPlayProbeSettings {
-        if (command.getStringExtra("probe_action") == "blueforce_prepare_carplay_ap") return CarPlayProbeSettings("", "", true)
+        if (command.getStringExtra("probe_action") in setOf("blueforce_prepare_carplay_ap", "blueforce_carplay_ap")) {
+            return CarPlayProbeSettings("", "", true)
+        }
         val prefs=getSharedPreferences("probe-existing-wifi", MODE_PRIVATE)
         val defaults=ProbeNetworkDefaults.read(this)
         return CarPlayProbeSettings(command.getStringExtra("hotspot_ssid") ?: prefs.getString("ssid", defaults.ssid).orEmpty(),
             command.getStringExtra("hotspot_password") ?: prefs.getString("password", defaults.password).orEmpty())
     }
-    private fun fullCarPlay(device: PairedDevice, prepare: Boolean, settings: CarPlayProbeSettings) {
+    private fun prepareLocalHotspot(isCancelled: () -> Boolean) {
+        check(ProbeHotspotControl.automaticAllowed(this)) { "用户关闭热点或正在操作开关，请先开启" }
+        if (!(HotspotArbitrationProbe.lastSequenceReady && HotspotArbitrationProbe.apState(this) == 13) &&
+            !HotspotArbitrationProbe.bootSequenceRunning()) {
+            record(ChannelProbes.bootHotspot(this, { isCancelled() || Thread.currentThread().isInterrupted }, forConnection = true, log = ::record))
+        }
+        val deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(360)
+        while (HotspotArbitrationProbe.bootSequenceRunning()) {
+            check(!isCancelled() && !Thread.currentThread().isInterrupted && System.nanoTime() < deadline) {
+                "等待统一热点序列超时或取消"
+            }
+            Thread.sleep(100)
+        }
+        // A boot observer may have deferred a STA unit. Only the connection owns takeover.
+        if (!HotspotArbitrationProbe.lastSequenceReady || HotspotArbitrationProbe.apState(this) != 13) {
+            check(!isCancelled()) { "连接准备已取消" }
+            record(ChannelProbes.bootHotspot(this, { isCancelled() }, forConnection = true, log = ::record))
+        }
+        check(HotspotArbitrationProbe.lastSequenceReady && HotspotArbitrationProbe.apState(this) == 13) {
+            "统一热点序列未完成，禁止下发 Wi-Fi 参数"
+        }
+        ProbeHotspotRetention.networkPrepared(applicationContext)
+    }
+    private fun fullCarPlay(device: PairedDevice, prepare: Boolean, settings: CarPlayProbeSettings): Boolean {
         stage(4,"完整蓝牙测试：身份识别、MFi、Wi-Fi 配置、CarPlay StartSession")
-        PioneerCarPlayProbe(this,settings,cancelled,::record).use { probe ->
-            probe.prepare(pioneer)
-            PioneerSerialProbe(this,pioneer,cancelled,::record).run(device,true,prepare,probe::verify)
+        if (settings.localHotspot) ProbeHotspotRetention.connectionStarted(applicationContext)
+        var completed = false
+        val verified = try {
+            PioneerCarPlayProbe(this,settings,cancelled,::record).use { probe ->
+                probe.prepare(pioneer, if (settings.localHotspot) ::prepareLocalHotspot else null)
+                PioneerSerialProbe(this,pioneer,cancelled,::record).run(device,true,prepare,probe::verify)
+                probe.workVerified.also { completed = it }
+            }
+        } finally {
+            if (settings.localHotspot) runCatching {
+                ProbeHotspotRetention.connectionFinished(applicationContext, retryAllowed = !completed && !cancelled.get())
+            }
+                .onFailure { record("热点保留状态保存失败：${message(it)}") }
         }
         stage(5,"本轮结束：以 bluetoothWorkVerified 和分阶段证据为准")
+        return verified
     }
     private fun serial(device: PairedDevice, active: Boolean, prepare: Boolean = false) {
         stage(3, "Blueforce 原生通道测试：target=${device.address} active=$active prepare=$prepare")
@@ -335,12 +677,14 @@ class ProbeActivity : Activity() {
         }
     }
     private fun record(message: String) {
-        val saved = report.append(message)
-        runOnUiThread {
-            if (!isDestroyed) {
-                output.text = saved
-                logScroll.post { logScroll.fullScroll(View.FOCUS_DOWN) }
-            }
+        report.append(message)
+        scheduleReportRender()
+    }
+    private fun scheduleReportRender() {
+        // Saving and protocol work never wait for display. Avoid laying out historical
+        // text before the first frame, and coalesce subsequent screen updates only.
+        if (!isDestroyed && uiFirstDrawn.get() && renderScheduled.compareAndSet(false, true)) {
+            mainHandler.postDelayed(renderReport, UI_LOG_REFRESH_MILLIS)
         }
     }
     private fun registerEvents() {
@@ -358,7 +702,7 @@ class ProbeActivity : Activity() {
     }
     private fun share() {
         runCatching {
-            val uri = FileProvider.getUriForFile(this, "$packageName.reports", report.file)
+            val uri = FileProvider.getUriForFile(this, "$packageName.reports", report.exportSnapshot())
             startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
                 type = "text/plain"; putExtra(Intent.EXTRA_STREAM, uri)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -371,6 +715,7 @@ class ProbeActivity : Activity() {
     }
     override fun onDestroy() {
         cancelled.set(true)
+        mainHandler.removeCallbacks(renderReport)
         if (receiverRegistered) unregisterReceiver(events)
         worker.shutdown()
         super.onDestroy()

@@ -19,8 +19,9 @@ internal class PioneerBinder(private val log: (String) -> Unit) {
         fun service(name: String): IBinder? = Class.forName("android.os.ServiceManager")
             .getMethod("getService", String::class.java).invoke(null, name) as? IBinder
     }
-    private fun binder(): IBinder = service(SERVICE)?.also {
+    private fun binder(): IBinder = cachedBinder ?: service(SERVICE)?.also {
         check(it.interfaceDescriptor == SERVICE) { "先锋服务描述符不匹配" }
+        cachedBinder = it
     } ?: error("先锋蓝牙服务不存在")
     fun firmwareKnown(): Boolean = Companion.firmwareKnown()
     fun query(code: Int, vararg args: Int): List<Int> {
@@ -29,12 +30,16 @@ internal class PioneerBinder(private val log: (String) -> Unit) {
     }
     fun startCandidate() = transact(133, 0)
     fun stopCandidate() = transact(135, 0)
+    @Volatile private var cachedBinder: IBinder? = null
+    private val executor = java.util.concurrent.Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "blueforce-binder").apply { isDaemon = true }
+    }
     @Volatile private var timedOut = false
     private fun transact(code: Int, vararg args: Int): List<Int> {
         check(!timedOut) { "本轮 Binder 已超时，不再向可能阻塞的蓝牙服务排队" }
-        val pending = FutureTask { transactDirect(code,*args) }
-        Thread(pending,"blueforce-binder-$code").apply { isDaemon=true;start() }
-        return try { pending.get(3000,TimeUnit.MILLISECONDS) }
+        val pending = FutureTask { transactDirect(code, *args) }
+        executor.execute(pending)
+        return try { pending.get(3000, TimeUnit.MILLISECONDS) }
         catch (failure: TimeoutException) { timedOut=true;error("蓝牙 Binder code=$code 超时；停止后续调用，请检查服务") }
         catch (failure: ExecutionException) { throw (failure.cause ?: failure) }
     }

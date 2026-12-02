@@ -43,6 +43,11 @@ object HotspotProbeHelper {
                 HotspotProbeAction.FIVE_GHZ -> fiveGhz(log)
                 HotspotProbeAction.FIREWALL -> firewall(log)
                 HotspotProbeAction.STATUS -> status(log)
+                HotspotProbeAction.AP_PSK -> {
+                    val iface = requireApInterface(log)
+                    val supplicant = Supplicant.open(log) ?: error("supplicant socket unavailable")
+                    log("AP psk=${supplicant.command("IFNAME=$iface GET_NETWORK 0 psk")}")
+                }
                 HotspotProbeAction.STOP -> stop(log)
             }
             write(output, lines, "OK")
