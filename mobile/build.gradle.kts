@@ -131,3 +131,37 @@ tasks.register("assembleStandaloneDebug") {
     description = "Build a standalone car-test APK with explicitly provisioned authentication."
     dependsOn(verifyStandaloneAuthentication, "assembleDebug")
 }
+
+val releaseMergedManifest = layout.buildDirectory.file(
+    "intermediates/merged_manifest/release/processReleaseMainManifest/AndroidManifest.xml",
+)
+val adapterReleaseBuildConfig = project(":pioneer-adapter").layout.buildDirectory.file(
+    "generated/source/buildConfig/release/com/shilapi/xcertplay/pioneer/BuildConfig.java",
+)
+val verifyReleaseDiagnosticsDisabled by tasks.registering {
+    group = "verification"
+    description = "Require release builds to disable all local debugging entry points."
+    dependsOn("processReleaseManifest", ":pioneer-adapter:generateReleaseBuildConfig")
+    inputs.files(releaseMergedManifest, adapterReleaseBuildConfig)
+    doLast {
+        val manifest = releaseMergedManifest.get().asFile.readText()
+        fun requireComponentDisabled(name: String) {
+            val index = manifest.indexOf("android:name=\"$name\"")
+            check(index >= 0) { "Release manifest is missing $name" }
+            val component = manifest.substring(index, minOf(manifest.length, index + 400))
+            check(component.contains("android:enabled=\"false\"")) {
+                "$name must be disabled in release"
+            }
+        }
+        requireComponentDisabled("com.shilapi.xcertplay.pioneer.PioneerDebugService")
+        requireComponentDisabled("com.shilapi.xcertplay.pioneer.PioneerDebugActivity")
+        requireComponentDisabled("com.shilapi.xcertplay.pioneer.PioneerUpdateProvider")
+        val buildConfig = adapterReleaseBuildConfig.get().asFile.readText()
+        check(buildConfig.contains("DEBUG_DIAGNOSTICS = false")) {
+            "Pioneer diagnostics must be disabled in release"
+        }
+    }
+}
+tasks.matching { it.name == "assembleRelease" }.configureEach {
+    dependsOn(verifyReleaseDiagnosticsDisabled)
+}

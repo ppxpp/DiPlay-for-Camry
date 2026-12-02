@@ -28,6 +28,8 @@ import java.util.zip.ZipOutputStream
 /** Fixed JSON-line diagnostics; no arbitrary shell or automatic VPN authorization. */
 class PioneerDebugService : Service() {
     @Volatile private var closed = false
+    @Volatile private var installFile: File? = null
+    @Volatile private var installSize: Long = 0
     @Volatile private var listener: ServerSocket? = null
     private val connections = PioneerDebugConnections(::handle)
 
@@ -82,6 +84,69 @@ class PioneerDebugService : Service() {
         check(PioneerDebugRuntime.automaticStartEnabled(this)) { "Debug build required" }
         val reply = JSONObject().put("ok", true)
         when (val command = request.getString("cmd")) {
+            "file" -> {
+                val name = request.getString("name")
+                val allowed = listOf(
+                    "reports/bluetooth-negotiation.txt",
+                    "carplay-channel-probe.log",
+                    "carplay-channel-probe-previous.log",
+                    "probe-early-ap-last.txt",
+                    "probe-system-ap-first-select-last.txt",
+                    "pioneer-early-ap.json",
+                    "logs/diplay.log",
+                    "pioneer-debug/adapter.log",
+                )
+                require(name in allowed) { "file not allowed: $name" }
+                val file = File(filesDir, name)
+                var offset = request.optLong("offset", 0).coerceAtLeast(0)
+                var data = byteArrayOf()
+                if (file.exists()) RandomAccessFile(file, "r").use { stream ->
+                    if (offset > stream.length()) offset = 0
+                    stream.seek(offset)
+                    data = ByteArray(minOf(512 * 1024L, stream.length() - offset).toInt())
+                    stream.readFully(data)
+                }
+                send(socket, reply.put("offset", offset + data.size).put("name", name), data)
+            }
+            "install-begin" -> {
+                val size = request.getLong("size")
+                require(size in 1..200_000_000) { "invalid size" }
+                installFile = File(filesDir, "probe-update.apk").apply {
+                    parentFile?.mkdirs()
+                    writeText("")
+                }
+                installSize = size
+                send(socket, reply.put("ready", true).put("size", size))
+            }
+            "install-chunk" -> {
+                val file = checkNotNull(installFile) { "install-begin first" }
+                val data = android.util.Base64.decode(request.getString("data"), android.util.Base64.NO_WRAP)
+                file.appendBytes(data)
+                send(socket, reply.put("received", file.length()).put("total", installSize))
+            }
+            "install-commit" -> {
+                val file = checkNotNull(installFile) { "install-begin first" }
+                check(file.length() == installSize) { "size mismatch ${file.length()} != $installSize" }
+                file.setReadable(true, false)
+                val result = runCatching {
+                    com.shilapi.xcertplay.pioneer.PioneerRootSession.request(
+                        this, "PROBE",
+                        JSONObject().put("action", "PM_INSTALL").put("arg", file.absolutePath),
+                        240_000,
+                    )
+                }
+                installFile = null
+                result.fold(
+                    onSuccess = { send(socket, reply.put("install", "ok").put("output", it.optString("output", ""))) },
+                    onFailure = { send(socket, reply.put("install", "failed").put("error", it.toString())) },
+                )
+            }
+            "probe-cmd" -> {
+                val handler = PioneerDebugRuntime.probeCommand
+                    ?: error("probe command handler not registered")
+                val name = request.getString("name")
+                send(socket, handler(name, request))
+            }
             "async-session-logs", "freescale-reorder" -> {
                 require(PioneerUsbPolicy.matchesDevice())
                 val mode = request.getString("mode")
