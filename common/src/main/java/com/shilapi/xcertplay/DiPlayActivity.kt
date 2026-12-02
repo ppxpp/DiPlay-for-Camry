@@ -575,7 +575,7 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
             setTextColor(color)
             gravity = Gravity.START
             typeface = Typeface.create(if (bold) "sans-serif-medium" else "sans-serif", Typeface.NORMAL)
-            setLineSpacing(dp(3).toFloat(), 1f)
+            setLineSpacing(dp(if (size >= 16) 5 else 3).toFloat(), 1f)
         }
         fun highlighted(value: String, vararg highlights: Pair<String, Int>): CharSequence {
             val text = SpannableString(value)
@@ -594,13 +594,19 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
             layoutParams = LinearLayout.LayoutParams(1, dp(heightDp))
         }
         val compact = resources.configuration.screenWidthDp in 1..599
-        val bodyTextSize = if (compact) 13 else 14
+        val landscape = resources.configuration.screenWidthDp > resources.configuration.screenHeightDp
+        val bodyTextSize = when {
+            compact -> 13
+            landscape -> 16
+            else -> 15
+        }
         val qrContentSize = if (compact) 96 else 136
         val qrFrameSize = qrContentSize + 12
         val qrColumnWidth = qrFrameSize + 8
+        val horizontalInset = if (landscape) 20 else 16
         val body = LinearLayout(dialogContext).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(12), dp(16), dp(6))
+            setPadding(dp(horizontalInset), dp(12), dp(horizontalInset), dp(6))
         }
         val columns = LinearLayout(dialogContext).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -709,7 +715,7 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
         val footer = LinearLayout(dialogContext).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(16), dp(4), dp(16), dp(8))
+            setPadding(dp(horizontalInset), dp(4), dp(horizontalInset), dp(8))
         }
         footer.addView(neverAgain, LinearLayout.LayoutParams(0, -2, 1f))
         footer.addView(acknowledge, LinearLayout.LayoutParams(dp(160), dp(48)).apply {
@@ -733,12 +739,21 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
         dialog.setOnShowListener {
             val screenWidth = resources.displayMetrics.widthPixels
             val screenHeight = resources.displayMetrics.heightPixels
-            val dialogWidth = if (compact) {
-                (screenWidth * 0.94f).toInt()
-            } else {
-                minOf((screenWidth * 0.72f).toInt(), dp(760))
+            val dialogWidth = when {
+                compact -> (screenWidth * 0.94f).toInt()
+                landscape -> minOf((screenWidth * 0.68f).toInt().coerceAtLeast(dp(760)), dp(810))
+                else -> minOf((screenWidth * 0.86f).toInt(), dp(760))
             }
-            dialog.window?.setLayout(dialogWidth, (screenHeight * 0.78f).toInt())
+            val dialogHeight = if (landscape) {
+                minOf((screenHeight * 0.62f).toInt().coerceAtLeast(dp(360)), dp(560))
+            } else {
+                (screenHeight * 0.78f).toInt()
+            }
+            dialog.window?.setLayout(dialogWidth, dialogHeight)
+            if (landscape) {
+                content.minimumHeight = (dialogHeight - dp(72)).coerceAtLeast(0)
+                content.requestLayout()
+            }
             val remaining = intArrayOf(countdownSeconds)
             val tick = object : Runnable {
                 override fun run() {
