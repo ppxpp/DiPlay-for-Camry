@@ -3,10 +3,11 @@ import { onMounted, onUnmounted, ref } from 'vue';
 import { adminSession } from '../data/admin-session.ts';
 import { releaseDisplayName } from '../data/releases.ts';
 import FeedbackPanel from './FeedbackPanel.vue';
+import SecurityPanel from './SecurityPanel.vue';
 
 type Channel = 'stable' | 'beta';
 type ChannelFilter = 'all' | Channel;
-type AdminTab = 'releases' | 'feedback';
+type AdminTab = 'releases' | 'security' | 'feedback';
 type Management = {
   enabled?: boolean;
   published?: boolean;
@@ -270,7 +271,7 @@ onUnmounted(() => {
         </span>
         <div>
           <h2>管理员登录</h2>
-          <p>登录后可管理版本下发与用户反馈。</p>
+          <p>登录后可管理版本下发、安全告警与用户反馈。</p>
         </div>
       </div>
 
@@ -313,6 +314,13 @@ onUnmounted(() => {
             @click="setTab('feedback')"
           >
             用户反馈
+          </button>
+          <button
+            type="button"
+            :aria-pressed="activeTab === 'security'"
+            @click="setTab('security')"
+          >
+            安全告警
           </button>
         </div>
       </div>
@@ -472,6 +480,12 @@ onUnmounted(() => {
           </article>
         </div>
       </template>
+
+      <SecurityPanel
+        v-else-if="activeTab === 'security'"
+        :request="request"
+        @unauthorized="handleUnauthorized"
+      />
 
       <FeedbackPanel v-else :request="request" @unauthorized="handleUnauthorized" />
     </template>
