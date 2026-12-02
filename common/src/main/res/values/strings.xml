@@ -890,8 +890,7 @@
     <string name="update_install">Install %1$s</string>
     <string name="update_failed">Update failed</string>
     <string name="update_security_blocked">The DiPlay you installed has a signing certificate that differs from the official build. Updates are paused; reinstall from https://diplay.mgulu.com.</string>
-    <string name="update_security_close">Close</string>
-    <string name="update_security_open_failed">No app is available to open this link.</string>
+    <string name="update_security_ack">Got it</string>
     <string name="update_available_home">Update available · %1$s</string>
     <string name="settings_update_notes_title">What\'s new</string>
     <string name="settings_update_notes_empty">This release has no notes.</string>

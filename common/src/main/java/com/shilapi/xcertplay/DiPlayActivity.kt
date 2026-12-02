@@ -805,27 +805,7 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
             .setTitle(notice.title)
             .setMessage(notice.message)
             .setCancelable(notice.dismissible)
-        val close = { dialog: android.content.DialogInterface, _: Int ->
-            dialog.dismiss()
-        }
-        val action = notice.action
-        if (action != null) {
-            builder.setPositiveButton(action.label) { _, _ ->
-                val opened = runCatching {
-                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(action.url)))
-                }.isSuccess
-                if (!opened) {
-                    android.widget.Toast.makeText(
-                        this,
-                        R.string.update_security_open_failed,
-                        android.widget.Toast.LENGTH_LONG,
-                    ).show()
-                }
-            }
-            if (notice.dismissible) builder.setNegativeButton(getString(R.string.update_security_close), close)
-        } else {
-            builder.setPositiveButton(getString(R.string.update_security_close), close)
-        }
+            .setPositiveButton(getString(R.string.update_security_ack)) { dialog, _ -> dialog.dismiss() }
         val dialog = builder.create()
         updateSecurityNoticeDialog = dialog
         dialog.setOnDismissListener { updateSecurityNoticeDialog = null }

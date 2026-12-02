@@ -125,11 +125,6 @@ function removeNotice(index: number) {
   catalog.value.notices.splice(index, 1);
 }
 
-function ensureAction(notice: Notice, enabled: boolean) {
-  if (enabled) notice.action ??= { label: '访问官方网站', url: 'https://diplay.mgulu.com' };
-  else delete notice.action;
-}
-
 function cleanConditions(input: Conditions): Conditions {
   const conditions: Conditions = {
     ...(input.trustStates?.length ? { trustStates: [...input.trustStates] } : {}),
@@ -149,7 +144,7 @@ function cleanConditions(input: Conditions): Conditions {
 function draftPayload() {
   return {
     enabled: catalog.value.enabled,
-    notices: catalog.value.notices,
+    notices: catalog.value.notices.map(({ action: _action, ...notice }) => notice),
     rules: catalog.value.rules.map((rule) => ({
       ...rule,
       conditions: cleanConditions(rule.conditions),
@@ -410,18 +405,6 @@ onMounted(() => {
             <input v-model="notice.dismissible" type="checkbox" />
             允许用户关闭
           </label>
-          <label class="inline-check">
-            <input
-              :checked="Boolean(notice.action)"
-              type="checkbox"
-              @change="ensureAction(notice, ($event.target as HTMLInputElement).checked)"
-            />
-            添加官网按钮
-          </label>
-          <template v-if="notice.action">
-            <label>按钮文案<input v-model.trim="notice.action.label" type="text" maxlength="80" /></label>
-            <label>按钮 URL<input v-model.trim="notice.action.url" type="url" /></label>
-          </template>
         </div>
       </article>
     </section>
@@ -458,9 +441,6 @@ onMounted(() => {
           <small>{{ preview.notice.severity }} · {{ preview.notice.display }}</small>
           <h4>{{ preview.notice.title }}</h4>
           <p>{{ preview.notice.message }}</p>
-          <button v-if="preview.notice.action" class="btn primary btn--compact" type="button">
-            {{ preview.notice.action.label }}
-          </button>
         </div>
       </div>
     </section>

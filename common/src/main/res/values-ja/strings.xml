@@ -887,8 +887,7 @@
     <string name="update_install">%1$sをインストール</string>
     <string name="update_failed">更新に失敗しました</string>
     <string name="update_security_blocked">インストールされている DiPlay の署名が公式版と一致せず、再パッケージまたは改変されている可能性があります。更新を停止しました。https://diplay.mgulu.com から公式版を再インストールしてください。</string>
-    <string name="update_security_close">閉じる</string>
-    <string name="update_security_open_failed">このリンクを開けるアプリがありません。</string>
+    <string name="update_security_ack">了解しました</string>
     <string name="update_available_home">更新が利用できます · %1$s</string>
     <string name="settings_update_notes_title">更新内容</string>
     <string name="settings_update_notes_empty">このバージョンの更新内容はありません。</string>
