@@ -96,6 +96,7 @@ import com.shilapi.xcertplay.setup.SetupGuide
 import com.shilapi.xcertplay.transport.EvChargingConnectors
 import com.shilapi.xcertplay.transport.UsbSessionDiagnostics
 import com.shilapi.xcertplay.update.BackgroundUpdateScheduler
+import com.shilapi.xcertplay.update.BuildIntegrity
 import com.shilapi.xcertplay.update.UpdateApkExport
 import com.shilapi.xcertplay.update.UpdateAvailability
 import com.shilapi.xcertplay.update.UpdateCatalog
@@ -108,6 +109,9 @@ import com.shilapi.xcertplay.update.UpdateMaintenance
 import com.shilapi.xcertplay.update.UpdateLookupResult
 import com.shilapi.xcertplay.update.UpdateRelease
 import com.shilapi.xcertplay.update.UpdateReleaseLookup
+import com.shilapi.xcertplay.update.UpdateSecurityMock
+import com.shilapi.xcertplay.update.UpdateSecurityNotice
+import com.shilapi.xcertplay.update.UpdateSecurityNoticeStore
 import com.shilapi.xcertplay.update.StableClientId
 import com.shilapi.xcertplay.feedback.FeedbackActivity
 import com.shilapi.xcertplay.feedback.FeedbackOutbox
@@ -227,6 +231,7 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
     private var forwardingToProjection = false
     private var disclaimerAcknowledged = false
     private var officialSourceNoticeDialog: AlertDialog? = null
+    private var updateSecurityNoticeDialog: AlertDialog? = null
     private var notificationTransport = true
     private var notificationAnalyticsSource = "manual"
     private var exportInProgress = false
@@ -775,7 +780,55 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
             }
             acknowledge.postDelayed(tick, 1_000)
         }
-        dialog.setOnDismissListener { officialSourceNoticeDialog = null }
+        dialog.setOnDismissListener {
+            officialSourceNoticeDialog = null
+            handler.post { showPendingUpdateSecurityNoticeIfNeeded() }
+        }
+        dialog.show()
+    }
+
+    private fun showPendingUpdateSecurityNoticeIfNeeded() {
+        if (officialSourceNoticeDialog?.isShowing == true ||
+            updateSecurityNoticeDialog?.isShowing == true) return
+        val notice = UpdateSecurityNoticeStore.takePending(this) ?: return
+        showUpdateSecurityNotice(notice)
+    }
+
+    private fun showUpdateSecurityNotice(notice: UpdateSecurityNotice) {
+        if (officialSourceNoticeDialog?.isShowing == true ||
+            updateSecurityNoticeDialog?.isShowing == true) return
+        val versionCode = installedVersionCode()
+        if (!UpdateSecurityNoticeStore.shouldShow(this, notice, versionCode)) return
+        UpdateSecurityNoticeStore.markShown(this, notice, versionCode)
+
+        val builder = appDialogBuilder()
+            .setTitle(notice.title)
+            .setMessage(notice.message)
+            .setCancelable(notice.dismissible)
+        val close = { dialog: android.content.DialogInterface, _: Int ->
+            dialog.dismiss()
+        }
+        val action = notice.action
+        if (action != null) {
+            builder.setPositiveButton(action.label) { _, _ ->
+                val opened = runCatching {
+                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(action.url)))
+                }.isSuccess
+                if (!opened) {
+                    android.widget.Toast.makeText(
+                        this,
+                        R.string.update_security_open_failed,
+                        android.widget.Toast.LENGTH_LONG,
+                    ).show()
+                }
+            }
+            if (notice.dismissible) builder.setNegativeButton(getString(R.string.update_security_close), close)
+        } else {
+            builder.setPositiveButton(getString(R.string.update_security_close), close)
+        }
+        val dialog = builder.create()
+        updateSecurityNoticeDialog = dialog
+        dialog.setOnDismissListener { updateSecurityNoticeDialog = null }
         dialog.show()
     }
 
@@ -1091,8 +1144,13 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
         ViewCompat.requestApplyInsets(root)
         renderedPage = page
         renderedSettingsCategory = settingsCategory.takeIf { page == "settings" }
-        if (page == "home" && !appearanceOnly) {
-            root.post { showOfficialSourceNoticeIfNeeded() }
+        if (!appearanceOnly) {
+            root.post {
+                if (page == "home") showOfficialSourceNoticeIfNeeded()
+                if (officialSourceNoticeDialog?.isShowing != true) {
+                    showPendingUpdateSecurityNoticeIfNeeded()
+                }
+            }
         }
         refreshStatus()
         refreshFeedbackBadges()
@@ -3358,22 +3416,32 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
                                 updateRelease = result.release
                                 updateStage = UpdateStage.AVAILABLE
                             }
-                            UpdateLookupResult.UpToDate -> {
+                            is UpdateLookupResult.UpToDate -> {
                                 availableUpdate = null
                                 updateRelease = null
                                 UpdateAvailability.clear(this)
                                 updateMessage = getString(R.string.update_up_to_date, version())
                                 updateStage = UpdateStage.IDLE
                             }
-                            UpdateLookupResult.ChannelUnavailable -> {
+                            is UpdateLookupResult.ChannelUnavailable -> {
                                 availableUpdate = null
                                 updateRelease = null
                                 UpdateAvailability.clear(this)
                                 updateMessage = getString(R.string.update_channel_unavailable)
                                 updateStage = UpdateStage.IDLE
                             }
+                            is UpdateLookupResult.Blocked -> {
+                                availableUpdate = null
+                                updateRelease = null
+                                updateFile = null
+                                UpdateAvailability.clear(this)
+                                updateMessage = result.securityNotice?.message
+                                    ?: getString(R.string.update_security_blocked)
+                                updateStage = UpdateStage.IDLE
+                            }
                         }
                         render()
+                        result.securityNotice?.let { showUpdateSecurityNotice(it) }
                     },
                     { failure ->
                         Log.w("DiPlay-Update", "update check failed", failure)
@@ -3387,11 +3455,18 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
     }
 
     private fun latestRelease(channel: UpdateChannel): UpdateLookupResult {
+        val securityEvidence = BuildIntegrity.evidence(this)
+        Log.i(
+            "DiPlay-Update",
+            "security evidence trust=${securityEvidence.trust.wireName} reasons=${securityEvidence.reasons}",
+        )
         return UpdateReleaseLookup.latest(
             installedVersionCode(),
             userAgent(),
             channel,
             clientId = checkNotNull(StableClientId.get(this)) { "Update client ID unavailable" },
+            securityEvidence = securityEvidence,
+            mockResponse = { UpdateSecurityMock.response(this) },
         )
     }
 
@@ -3435,9 +3510,19 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
                 // The cached release can be a day old. Download the newest one.
                 release = when (val latest = latestRelease(channel)) {
                     is UpdateLookupResult.Available -> latest.release
-                    UpdateLookupResult.UpToDate -> throw IOException(getString(R.string.update_up_to_date))
-                    UpdateLookupResult.ChannelUnavailable ->
+                    is UpdateLookupResult.UpToDate -> throw IOException(getString(R.string.update_up_to_date))
+                    is UpdateLookupResult.ChannelUnavailable ->
                         throw IOException(getString(R.string.update_channel_unavailable))
+                    is UpdateLookupResult.Blocked -> {
+                        latest.securityNotice?.let { notice ->
+                            if (UpdateSecurityNoticeStore.shouldShow(this, notice, installedVersionCode())) {
+                                UpdateSecurityNoticeStore.savePending(this, notice)
+                            }
+                        }
+                        throw IOException(
+                            latest.securityNotice?.message ?: getString(R.string.update_security_blocked),
+                        )
+                    }
                 }
                 val checksumsFile = File(directory, UpdateCatalog.CHECKSUMS_FILE)
                 UpdateClient.download(release.checksumsUrl, checksumsFile) { _, _ -> }
@@ -3479,6 +3564,7 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
                         updateMessage = failure.message ?: getString(R.string.update_failed)
                         updateStage = UpdateStage.FAILED
                         render()
+                        showPendingUpdateSecurityNoticeIfNeeded()
                     },
                 )
             }

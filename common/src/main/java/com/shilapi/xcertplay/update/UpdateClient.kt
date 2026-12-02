@@ -1,5 +1,6 @@
 package com.shilapi.xcertplay.update
 
+import com.shilapi.xcertplay.host.BuildConfig
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
@@ -18,24 +19,65 @@ internal object UpdateClient {
     private const val BUFFER_BYTES = 64 * 1024
 
     internal fun releasesUrl(channel: UpdateChannel, clientId: String? = null): String =
-        "https://diplay.mgulu.com/api/v1/apps/diplay/android/${channel.apiName}/latest" +
+        "${apiBaseUrl()}/api/v1/apps/diplay/android/${channel.apiName}/latest" +
             clientId?.takeIf { it.isNotBlank() }?.let { "?id=${URLEncoder.encode(it, "UTF-8")}" }.orEmpty()
+
+    internal fun securityCheckUrl(channel: UpdateChannel): String =
+        "${apiBaseUrl()}/api/v2/apps/diplay/android/${channel.apiName}/check"
+
+    private fun apiBaseUrl(): String {
+        val base = BuildConfig.UPDATE_API_BASE_URL.trimEnd('/')
+        if (!BuildConfig.DEBUG && !base.startsWith("https://")) {
+            throw IllegalStateException("Release update API must use HTTPS")
+        }
+        return base
+    }
 
     internal fun fetchText(
         url: String,
         accept: String?,
         userAgent: String,
         openConnection: (URL) -> URLConnection = { it.openConnection() },
+    ): String = requestText(url, "GET", null, accept, userAgent, openConnection)
+
+    internal fun postJson(
+        url: String,
+        body: String,
+        userAgent: String,
+        openConnection: (URL) -> URLConnection = { it.openConnection() },
+    ): String = requestText(
+        url,
+        "POST",
+        body,
+        "application/json",
+        userAgent,
+        openConnection,
+    )
+
+    private fun requestText(
+        url: String,
+        method: String,
+        body: String?,
+        accept: String?,
+        userAgent: String,
+        openConnection: (URL) -> URLConnection,
     ): String {
         val connection = openConnection(URL(url)) as? HttpURLConnection
             ?: throw IOException("Request to $url did not open an HTTP connection")
         try {
-            connection.requestMethod = "GET"
+            connection.requestMethod = method
             connection.connectTimeout = CONNECT_TIMEOUT_MILLIS
             connection.readTimeout = READ_TIMEOUT_MILLIS
             connection.useCaches = false
             accept?.let { connection.setRequestProperty("Accept", it) }
             connection.setRequestProperty("User-Agent", userAgent)
+            if (body != null) {
+                val bytes = body.toByteArray(Charsets.UTF_8)
+                connection.doOutput = true
+                connection.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                connection.setFixedLengthStreamingMode(bytes.size)
+                connection.outputStream.use { it.write(bytes) }
+            }
             val statusCode = connection.responseCode
             val stream = if (statusCode in 200..299) connection.inputStream else connection.errorStream
             val body = stream?.use { readUtf8Limited(url, it) }.orEmpty()
