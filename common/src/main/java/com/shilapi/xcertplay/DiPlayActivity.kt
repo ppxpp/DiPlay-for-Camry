@@ -1189,7 +1189,7 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
                 centreGlyphs = androidx.core.os.ConfigurationCompat.getLocales(resources.configuration)[0]!!.language != "zh").apply {
                 setPadding(if (compact) dp(8) else dp(12), 0, 0, 0)
             })
-            if (page == "home") {
+            if (page == "home" && AirPlayPersistence.loadShowFreeSafetyNotice(this@DiPlayActivity)) {
                 // The licence notice sits under the title, both centred against the logo on the left.
                 addView(label(getString(R.string.home_license_notice), if (compact) 11 else 12, WARNING).apply {
                     setPadding(if (compact) dp(8) else dp(12), dp(2), 0, 0)
@@ -3115,6 +3115,12 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
             toggle(card, getString(R.string.settings_background_update_checks),
                 getString(R.string.settings_background_update_checks_description),
                 UpdateAvailability.backgroundChecksEnabled(this)) { UpdateAvailability.saveBackgroundChecksEnabled(this, it) }
+            toggle(card, getString(R.string.settings_show_free_safety_notice),
+                getString(R.string.settings_show_free_safety_notice_description),
+                AirPlayPersistence.loadShowFreeSafetyNotice(this)) { enabled ->
+                AirPlayPersistence.saveShowFreeSafetyNotice(this, enabled)
+                render()
+            }
         }
         section(content, getString(R.string.backup_title)) { card ->
             card.addView(button(getString(R.string.backup_open), false) { openBackup() }, matchButton(0, 60))

@@ -741,6 +741,8 @@
     <string name="backup_import_invalid">هذا الملف ليس نسخة احتياطية لإعدادات DiPlay.</string>
     <string name="settings_background_update_checks">التحقق من التحديثات في الخلفية</string>
     <string name="settings_background_update_checks_description">مرة كل يوم، يتحقق DiPlay من وجود إصدار جديد ويعرضه في الشاشة الرئيسية. لا يتم التنزيل أبدًا دون نقرتك.</string>
+    <string name="settings_show_free_safety_notice">إظهار تنبيه الاستخدام المجاني والسلامة</string>
+    <string name="settings_show_free_safety_notice_description">يعرض تنبيه الاستخدام المجاني والمخاطر الأمنية في شاشة DiPlay الرئيسية وشاشة انتظار الاتصال. إيقاف هذا الخيار يخفي هذا التنبيه فقط، وتبقى رسالة التشغيل الأولى ومعلومات تراخيص المصادر المفتوحة ظاهرة.</string>
     <string name="setup_guide">دليل الإعداد</string>
     <string name="setup_guide_description">اعرف إصدار DiLink، واختر طريقة الاتصال، وفعّل الميزات المناسبة لسيارتك.</string>
     <string name="setup_step_of">الخطوة %1$d من %2$d</string>

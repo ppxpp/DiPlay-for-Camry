@@ -911,6 +911,8 @@
     <string name="backup_import_invalid">This file is not a DiPlay settings backup.</string>
     <string name="settings_background_update_checks">Check for updates in the background</string>
     <string name="settings_background_update_checks_description">Once a day, DiPlay checks for a new version and shows it on the home screen. It never downloads without your tap.</string>
+    <string name="settings_show_free_safety_notice">Show free-use and safety notice</string>
+    <string name="settings_show_free_safety_notice_description">Show the free-use and safety warning on the DiPlay home and connection screens. Turning this off only hides this notice; the initial notice and open-source license information remain.</string>
     <string name="setup_guide">Setup guide</string>
     <string name="setup_guide_description">Find your DiLink version, choose a connection and turn on the features that suit your car.</string>
     <string name="setup_step_of">STEP %1$d OF %2$d</string>
