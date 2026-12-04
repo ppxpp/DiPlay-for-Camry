@@ -25,6 +25,7 @@ class PreparationLayoutTest {
     @Test fun preparationContentScrollsInsteadOfShrinkingText() {
         // Attach without onCreate: avoid starting sensors, networking or CarPlay sessions.
         val activity = Robolectric.buildActivity(CarPlayHostActivity::class.java).get()
+        AirPlayPersistence.saveShowFreeSafetyNotice(activity, true)
         val method = CarPlayHostActivity::class.java.getDeclaredMethod("buildContentView")
         method.isAccessible = true
         val root = method.invoke(activity) as android.widget.FrameLayout

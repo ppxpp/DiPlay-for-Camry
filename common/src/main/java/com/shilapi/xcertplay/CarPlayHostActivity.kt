@@ -2203,11 +2203,13 @@ class CarPlayHostActivity : ComponentActivity() {
         // The vehicle display is a large screen (smallest width well above 600dp); a phone
         // stays under it. Keep the notice's screen-specific margins; its type follows the title.
         val vehicleDisplay = resources.configuration.smallestScreenWidthDp >= 600
+        val showLicenseNotice = AirPlayPersistence.loadShowFreeSafetyNotice(this)
         val licenseNotice = TextView(this).apply {
             text = getString(R.string.home_license_notice)
             gravity = Gravity.START
             includeFontPadding = false
             isFocusable = false
+            visibility = if (showLicenseNotice) View.VISIBLE else View.GONE
         }
         val icon = ImageView(this).apply {
             setImageResource(R.drawable.ic_carplay)
@@ -2337,9 +2339,11 @@ class CarPlayHostActivity : ComponentActivity() {
         // system font must not clip the notice or leave it covering the connection controls.
         val preparationContent = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            addView(licenseNotice, LinearLayout.LayoutParams(-1, -2).apply {
-                if (vehicleDisplay) setMargins(dp(16), dp(28), dp(32), 0) else setMargins(dp(16), dp(12), dp(16), 0)
-            })
+            if (showLicenseNotice) {
+                addView(licenseNotice, LinearLayout.LayoutParams(-1, -2).apply {
+                    if (vehicleDisplay) setMargins(dp(16), dp(28), dp(32), 0) else setMargins(dp(16), dp(12), dp(16), 0)
+                })
+            }
             addView(panel, LinearLayout.LayoutParams(-1, -2, 1f))
         }
         val preparationScroll = ScrollView(this).apply {

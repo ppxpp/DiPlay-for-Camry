@@ -810,6 +810,8 @@
     <string name="backup_import_invalid">這不是 DiPlay 設定備份檔。</string>
     <string name="settings_background_update_checks">在背景檢查更新</string>
     <string name="settings_background_update_checks_description">DiPlay 每天檢查一次新版本，並顯示在主畫面上。未經你點選，絕不會下載。</string>
+    <string name="settings_show_free_safety_notice">顯示免費與安全提示</string>
+    <string name="settings_show_free_safety_notice_description">在 DiPlay 首頁和連線等待頁顯示免費使用及安全風險提示。關閉後僅隱藏這段提示，不影響首次啟動說明和開源授權資訊。</string>
     <string name="setup_guide">設定精靈</string>
     <string name="setup_guide_description">識別 DiLink 版本，選擇連線方式，並開啟適合你車輛的功能。</string>
     <string name="setup_step_of">第 %1$d 步，共 %2$d 步</string>
