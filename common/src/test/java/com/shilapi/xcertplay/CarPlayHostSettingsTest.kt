@@ -14,6 +14,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
+import android.widget.LinearLayout
 import android.widget.SeekBar
 import android.widget.Switch
 import android.widget.RadioButton
@@ -110,6 +111,30 @@ class CarPlayHostSettingsTest {
 
         assertEquals(View.VISIBLE, button.visibility)
         assertTrue(button.isClickable)
+    }
+
+    @Test fun backToDiPlayHomeLeavesTheMenuWithoutStoppingCarPlay() {
+        CarPlayBackgroundSession.store(
+            mock(CarPlayController::class.java),
+            mock(com.shilapi.xcertplay.media.AndroidMediaSink::class.java),
+            1, 1, activity,
+            CarPlaySessionDisplay(1, 1, 0, false, false, 1, 1),
+        ) { it() }
+        invoke("openSettingsMenu")
+        val button = views(menu()).filterIsInstance<Button>()
+            .single { it.text == activity.getString(R.string.back_to_diplay) }
+        val disconnect = views(menu()).filterIsInstance<Button>()
+            .single { it.text == activity.getString(R.string.disconnect_this_session) }
+        val row = button.parent as LinearLayout
+        assertSame(row, disconnect.parent)
+        assertEquals(LinearLayout.HORIZONTAL, row.orientation)
+
+        button.performClick()
+
+        val started = shadowOf(activity).nextStartedActivity
+        assertEquals(DiPlayActivity::class.java.name, started.component?.className)
+        assertEquals("home", started.getStringExtra("page"))
+        assertTrue(CarPlayBackgroundSession.hasSession())
     }
 
     @Test fun cancellingEditedSettingsInvalidatesCachedControls() {

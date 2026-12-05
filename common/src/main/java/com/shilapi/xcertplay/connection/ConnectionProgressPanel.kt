@@ -198,6 +198,9 @@ internal class ConnectionProgressPanel(context: Context) : LinearLayout(context)
             }
             val hintResource=if(displayedChannel==com.shilapi.xcertplay.orchestration.progress.ConnectionChannel.PIONEER_WIRELESS) {
                 when(step) {
+                ConnectionStep.PREPARATION -> state?.tasks?.firstOrNull {
+                    it.task==ConnectionTask.SYSTEM_BOOT && it.state==ConnectionTaskState.RUNNING
+                }?.let { R.string.connect_progress_system_boot }
                 ConnectionStep.DEVICE -> when(state?.tasks?.firstOrNull { it.task==ConnectionTask.WIRELESS_LINK }?.detail) {
                     "vehicle_bluetooth_wait" -> R.string.vehicle_bluetooth_connect_hint
                     "vehicle_bluetooth_not_connected" -> R.string.vehicle_bluetooth_missing_hint
@@ -222,6 +225,7 @@ internal class ConnectionProgressPanel(context: Context) : LinearLayout(context)
 
     private fun title(step: ConnectionStep): Int {
         if(displayedChannel == com.shilapi.xcertplay.orchestration.progress.ConnectionChannel.PIONEER_WIRELESS) return when(step) {
+            ConnectionStep.PREPARATION -> R.string.connect_progress_vehicle_preparation
             ConnectionStep.NETWORK -> R.string.connect_progress_vehicle_hotspot
             ConnectionStep.DEVICE -> R.string.connect_progress_vehicle_bluetooth
             ConnectionStep.CONTROL -> R.string.connect_progress_vehicle_auth

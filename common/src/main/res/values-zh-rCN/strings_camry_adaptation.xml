@@ -10,4 +10,6 @@
     <string name="settings_camry_disabled">未启用适配，按普通车机连接</string>
     <string name="settings_camry_detected">自动识别：当前车机为凯美瑞 A 导航，适配已启用</string>
     <string name="settings_camry_not_detected">自动识别：当前车机不是凯美瑞 A 导航，适配未启用</string>
+    <string name="settings_camry_wait_for_boot_completed">等待系统开机完成后再创建热点</string>
+    <string name="settings_camry_wait_for_boot_completed_description">车机开机期间先等系统开机完成，再创建热点，减少 Wi-Fi 初始化冲突；系统已完成启动时不会额外等待。下次连接 CarPlay 时生效。</string>
 </resources>

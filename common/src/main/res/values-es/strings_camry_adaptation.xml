@@ -10,4 +10,6 @@
     <string name="settings_camry_disabled">Adaptación desactivada: se conecta como una unidad estándar</string>
     <string name="settings_camry_detected">Detección automática: Camry A Navigation detectado; adaptación activada</string>
     <string name="settings_camry_not_detected">Detección automática: Camry A Navigation no detectado; adaptación desactivada</string>
+    <string name="settings_camry_wait_for_boot_completed">Esperar a que termine el arranque del sistema antes de crear el punto de acceso</string>
+    <string name="settings_camry_wait_for_boot_completed_description">Mientras la unidad se inicia, espera a que Android termine de arrancar antes de crear el punto de acceso para evitar conflictos de inicialización de Wi-Fi. No hay espera adicional si el sistema ya ha arrancado.Se aplica en la próxima conexión.</string>
 </resources>

@@ -61,4 +61,5 @@
     <string name="connect_task_network_ready">確認網路就绪</string>
     <string name="connect_progress_wait_root">等待授權服務 · %1$s 秒</string>
     <string name="connect_task_session_auth">完成會話認證</string>
+    <string name="connect_progress_vehicle_preparation">系統就緒與準備</string>
 </resources>

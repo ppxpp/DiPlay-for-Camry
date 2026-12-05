@@ -61,4 +61,5 @@
     <string name="connect_task_network_ready">Network ready</string>
     <string name="connect_progress_wait_root">Waiting for authorization service · %1$s s</string>
     <string name="connect_task_session_auth">Authenticate session</string>
+    <string name="connect_progress_vehicle_preparation">Готовність системи та підготовка</string>
 </resources>

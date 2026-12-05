@@ -42,4 +42,5 @@
     <string name="connect_task_network_ready">ネットワーク準備完了</string>
     <string name="connect_progress_wait_root">認証サービスを待機中 · %1$s 秒</string>
     <string name="connect_task_session_auth">セッションを認証</string>
+    <string name="connect_progress_vehicle_preparation">システム起動完了と準備</string>
 </resources>

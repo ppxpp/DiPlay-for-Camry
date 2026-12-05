@@ -10,4 +10,6 @@
     <string name="settings_camry_disabled">التكيّف معطّل؛ يتم الاتصال كوحدة قياسية</string>
     <string name="settings_camry_detected">كشف تلقائي: تم التعرف على Camry A Navigation؛ التكيّف مفعّل</string>
     <string name="settings_camry_not_detected">كشف تلقائي: لم يتم التعرف على Camry A Navigation؛ التكيّف معطّل</string>
+    <string name="settings_camry_wait_for_boot_completed">انتظر اكتمال إقلاع النظام قبل إنشاء نقطة الاتصال</string>
+    <string name="settings_camry_wait_for_boot_completed_description">أثناء إقلاع وحدة السيارة، انتظر حتى ينتهي Android من الإقلاع قبل إنشاء نقطة الاتصال لتجنب تعارض تهيئة Wi-Fi. لا يوجد انتظار إضافي عندما يكون النظام قد اكتمل إقلاعه بالفعل.يسري التغيير في الاتصال التالي.</string>
 </resources>
