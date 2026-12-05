@@ -1,5 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<resources>
-    <string name="update_security_blocked">إصدار DiPlay المثبت لديك يحمل توقيعًا لا يطابق الإصدار الرسمي، وقد يكون أعيد تجميعه أو تعديله. تم إيقاف التحديثات. أعد تثبيت الإصدار الرسمي من https://diplay.mgulu.com.</string>
-    <string name="update_security_ack">فهمت</string>
-</resources>

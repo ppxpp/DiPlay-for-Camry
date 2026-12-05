@@ -60,9 +60,9 @@ class AdaptiveSettingsUiTest {
     private var activity: DiPlayActivity? = null
 
     @Test
-    @Config(sdk = [29], qualifiers = "ja-w320dp-h600dp")
-    fun japaneseSettingsDoNotEllipsizeVisibleTextOnNarrowScreens() {
-        verifySettingsDoNotEllipsizeVisibleText("アプリの言語")
+    @Config(sdk = [29], qualifiers = "zh-rCN-w320dp-h600dp")
+    fun simplifiedChineseSettingsDoNotEllipsizeVisibleTextOnNarrowScreens() {
+        verifySettingsDoNotEllipsizeVisibleText("应用语言")
     }
 
     @Test
