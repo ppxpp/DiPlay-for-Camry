@@ -246,7 +246,7 @@ class CarPlayHostActivity : ComponentActivity() {
     private var startupRetryButton: View? = null
     private var startupFailureGeneration = -1
     private lateinit var airPlayIdentity: AirPlayIdentity
-    private var languagePreferenceAtCreate = AppLocale.SYSTEM
+    private var languagePreferenceAtCreate: String? = null
     private var skipUsbAutoStart = false
 
     override fun attachBaseContext(newBase: Context) {
@@ -1402,10 +1402,15 @@ class CarPlayHostActivity : ComponentActivity() {
             openPicturePanel()
         }
         val languagePreference = AppLocale.preference(this)
-        if (Build.VERSION.SDK_INT < 33 && languagePreference != languagePreferenceAtCreate) {
-            languagePreferenceAtCreate = languagePreference
-            recreate()
-            return
+        // A host created without onCreate (tests, or an early resume) has no baseline yet.
+        if (Build.VERSION.SDK_INT < 33) {
+            val created = languagePreferenceAtCreate
+            if (created == null) languagePreferenceAtCreate = languagePreference
+            else if (languagePreference != created) {
+                languagePreferenceAtCreate = languagePreference
+                recreate()
+                return
+            }
         }
         // The settings screen returns here with FLAG_ACTIVITY_REORDER_TO_FRONT, so this screen is
         // resumed, not recreated: refresh what that screen can change before it is used again.
