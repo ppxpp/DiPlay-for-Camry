@@ -8,6 +8,8 @@
     <string name="settings_camry_apps_tencent_map_description">Ferma Tencent Maps sul sistema del veicolo, senza modificare la versione per iPhone.</string>
     <string name="settings_camry_apps_tencent_speech">Disabilita Tencent Voice</string>
     <string name="settings_camry_apps_tencent_speech_description">Ferma Tencent Voice sul veicolo. Potrebbe influire sui comandi vocali e sulla relativa attivazione del sistema originale.</string>
+    <string name="settings_camry_apps_eom">Disattiva il manuale di istruzioni</string>
+    <string name="settings_camry_apps_eom_description">Il manuale di istruzioni integrato precarica le sue schermate all\'avvio e rallenta l\'avvio, quindi è disattivato per impostazione predefinita. Quando è disattivato, il manuale e i comandi vocali non sono disponibili.</string>
     <string name="settings_camry_apps_enabled">Abilitata</string>
     <string name="settings_camry_apps_disabled">Disabilitata</string>
     <string name="settings_camry_apps_not_installed">Non installata</string>

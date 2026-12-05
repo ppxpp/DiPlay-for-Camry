@@ -15,6 +15,7 @@ import android.os.SystemClock
 import android.util.Log
 import com.shilapi.xcertplay.analytics.ConnectionAnalytics
 import com.shilapi.xcertplay.pioneer.CamryAdaptation
+import com.shilapi.xcertplay.pioneer.CamryApplicationDefaults
 import com.shilapi.xcertplay.telecom.PhoneAudioRoute
 import com.shilapi.xcertplay.vehicle.adapters.pioneer.wireless.PioneerBootApFrequency
 
@@ -42,6 +43,7 @@ class BootReceiver : BroadcastReceiver() {
             bootBroadcastReceived = true
             StartupDiagnosticSnapshot.received(context, launchEnabled)
             PhoneAudioRoute.attach(context)
+            CamryApplicationDefaults.applyOnce(context)
         }
         val fromThirdParty = if (first) !launchEnabled && thirdPartyBootPending
             else intent.getBooleanExtra(FROM_THIRD_PARTY, false)

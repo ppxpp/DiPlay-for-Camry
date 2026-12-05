@@ -44,7 +44,7 @@ class PioneerApplicationControlReleaseTest {
     }
     @After fun cleanup() { PioneerUsbPolicy.setMode(app, "AUTO") }
     @Test fun statusRequiresCompleteUniqueAllowlistedKnownStates() {
-        assertEquals(3, PioneerApplicationControl.read(app) { true }.size)
+        assertEquals(PioneerManagedApplication.values().size, PioneerApplicationControl.read(app) { true }.size)
         val invalid = listOf(JSONArray(), states().put(states().getJSONObject(0)),
             states().put(0, JSONObject().put("target", "android").put("state", "ENABLED")),
             states().put(0, JSONObject().put("target", "amap").put("state", "garbage")))
@@ -95,4 +95,21 @@ class PioneerApplicationControlReleaseTest {
         }
         assertEquals(2, requests)
     }
+
+    @Test fun setDisabledTargetsEom() {
+        reply = JSONObject().put("app",
+            JSONObject().put("target", "eom").put("state", "DISABLED"))
+        assertEquals(PioneerApplicationControl.State.DISABLED,
+            PioneerApplicationControl.setDisabled(app, PioneerManagedApplication.EOM, true) { true })
+        assertEquals(1, requests); assertEquals("SET", action)
+    }
+
+    @Test fun statusReportIncludesEom() {
+        // states() already covers all enum entries including EOM
+        reply = JSONObject().put("apps", states())
+        val all = PioneerApplicationControl.read(app) { true }
+        assertEquals(PioneerManagedApplication.values().size, all.size)
+        assertEquals(PioneerApplicationControl.State.ENABLED, all[PioneerManagedApplication.EOM])
+    }
+
 }

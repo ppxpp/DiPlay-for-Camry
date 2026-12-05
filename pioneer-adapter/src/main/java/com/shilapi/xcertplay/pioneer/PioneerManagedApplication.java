@@ -6,7 +6,8 @@ import java.io.IOException;
 public enum PioneerManagedApplication {
     AMAP("amap", "com.autonavi.amapauto"),
     TENCENT_MAP("tencent_map", "com.tencent.wecarnavi"),
-    TENCENT_SPEECH("tencent_speech", "com.tencent.wecarspeech");
+    TENCENT_SPEECH("tencent_speech", "com.tencent.wecarspeech"),
+    EOM("eom", "jp.pioneer.ceam.eom");
 
     public final String id, packageName;
     PioneerManagedApplication(String id, String packageName) { this.id = id; this.packageName = packageName; }

@@ -8,6 +8,8 @@
     <string name="settings_camry_apps_tencent_map_description">Зупиняє Tencent Maps на головному пристрої, не впливаючи на програму на iPhone.</string>
     <string name="settings_camry_apps_tencent_speech">Вимкнути Tencent Voice</string>
     <string name="settings_camry_apps_tencent_speech_description">Зупиняє Tencent Voice на головному пристрої. Може вплинути на штатну голосову активацію та керування.</string>
+    <string name="settings_camry_apps_eom">Вимкнути електронний посібник</string>
+    <string name="settings_camry_apps_eom_description">Вбудований електронний посібник попередньо завантажує екрани під час завантаження та сповільнює запуск, тому його вимкнено за замовчуванням. Поки його вимкнено, посібник і голосове керування недоступні.</string>
     <string name="settings_camry_apps_enabled">Увімкнено</string>
     <string name="settings_camry_apps_disabled">Вимкнено</string>
     <string name="settings_camry_apps_not_installed">Не встановлено</string>

@@ -8,6 +8,8 @@
     <string name="settings_camry_apps_tencent_map_description">停止車機騰訊地圖執行，不影響 iPhone 上的騰訊地圖。</string>
     <string name="settings_camry_apps_tencent_speech">停用騰訊語音</string>
     <string name="settings_camry_apps_tencent_speech_description">停止車機騰訊語音執行，可能影響原車語音喚醒和語音控制。</string>
+    <string name="settings_camry_apps_eom">停用電子車主手冊</string>
+    <string name="settings_camry_apps_eom_description">車機內建的電子車主手冊會在開機時預先載入介面、拖慢啟動，因此預設停用。停用後手冊及語音手冊功能無法使用。</string>
     <string name="settings_camry_apps_enabled">已啟用</string>
     <string name="settings_camry_apps_disabled">已停用</string>
     <string name="settings_camry_apps_not_installed">未安裝</string>
