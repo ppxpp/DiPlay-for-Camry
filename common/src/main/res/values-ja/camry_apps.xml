@@ -8,6 +8,8 @@
     <string name="settings_camry_apps_tencent_map_description">車載機の Tencent Maps を停止します。iPhone のアプリには影響しません。</string>
     <string name="settings_camry_apps_tencent_speech">Tencent Voice を無効にする</string>
     <string name="settings_camry_apps_tencent_speech_description">車載機の Tencent Voice を停止します。純正の音声起動や音声操作に影響する場合があります。</string>
+    <string name="settings_camry_apps_eom">電子オーナーズマニュアルを無効にする</string>
+    <string name="settings_camry_apps_eom_description">車載機内蔵の電子オーナーズマニュアルは起動時に画面を先読みして起動を遅らせるため、初期状態では無効です。無効中はマニュアルと音声マニュアル機能は使用できません。</string>
     <string name="settings_camry_apps_enabled">有効</string>
     <string name="settings_camry_apps_disabled">無効</string>
     <string name="settings_camry_apps_not_installed">未インストール</string>

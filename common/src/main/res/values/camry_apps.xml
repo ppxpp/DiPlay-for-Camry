@@ -8,6 +8,8 @@
     <string name="settings_camry_apps_tencent_map_description">Stop Tencent Maps on the head unit. Tencent Maps on the iPhone is unaffected.</string>
     <string name="settings_camry_apps_tencent_speech">Disable Tencent Voice</string>
     <string name="settings_camry_apps_tencent_speech_description">Stop Tencent Voice on the head unit. Factory voice wake-up and voice controls may be affected.</string>
+    <string name="settings_camry_apps_eom">Disable Electronic Owner\'s Manual</string>
+    <string name="settings_camry_apps_eom_description">The built-in owner\'s manual preloads its screens at boot and delays startup, so it is disabled by default. The manual and its voice controls are unavailable while disabled.</string>
     <string name="settings_camry_apps_enabled">Enabled</string>
     <string name="settings_camry_apps_disabled">Disabled</string>
     <string name="settings_camry_apps_not_installed">Not installed</string>

@@ -8,6 +8,8 @@
     <string name="settings_camry_apps_tencent_map_description">停止车机腾讯地图运行，不影响 iPhone 上的腾讯地图。</string>
     <string name="settings_camry_apps_tencent_speech">禁用腾讯语音</string>
     <string name="settings_camry_apps_tencent_speech_description">停止车机腾讯语音运行，可能影响原车语音唤醒和语音控制。</string>
+    <string name="settings_camry_apps_eom">禁用电子用户手册</string>
+    <string name="settings_camry_apps_eom_description">车机内置的电子用户手册会在开机时预加载界面、拖慢启动，因此默认禁用。禁用后手册及语音手册功能不可用。</string>
     <string name="settings_camry_apps_enabled">已启用</string>
     <string name="settings_camry_apps_disabled">已禁用</string>
     <string name="settings_camry_apps_not_installed">未安装</string>

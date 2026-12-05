@@ -8,6 +8,8 @@
     <string name="settings_camry_apps_tencent_map_description">إيقاف خرائط Tencent على وحدة السيارة دون التأثير على التطبيق في iPhone.</string>
     <string name="settings_camry_apps_tencent_speech">تعطيل Tencent Voice</string>
     <string name="settings_camry_apps_tencent_speech_description">إيقاف Tencent Voice على وحدة السيارة. قد يؤثر ذلك على التنشيط والأوامر الصوتية الأصلية للسيارة.</string>
+    <string name="settings_camry_apps_eom">تعطيل دليل المالك الإلكتروني</string>
+    <string name="settings_camry_apps_eom_description">يقوم دليل المالك الإلكتروني المدمج بتحميل شاشاته مسبقًا عند التشغيل مما يؤخر بدء التشغيل، لذا يكون معطلاً افتراضيًا. أثناء التعطيل، لن يتوفر الدليل وأوامر الصوت.</string>
     <string name="settings_camry_apps_enabled">مفعّل</string>
     <string name="settings_camry_apps_disabled">معطّل</string>
     <string name="settings_camry_apps_not_installed">غير مثبت</string>
