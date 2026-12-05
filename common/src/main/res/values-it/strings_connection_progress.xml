@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="connect_progress_system_boot">Attesa avvio del sistema</string>
+    <string name="waiting_for_system_boot_completed">In attesa del completamento dell\'avvio del sistema</string>
+    <string name="connect_progress_vehicle_preparation">Sistema pronto e preparazione</string>
+</resources>

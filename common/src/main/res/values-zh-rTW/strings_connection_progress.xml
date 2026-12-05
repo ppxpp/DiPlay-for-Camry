@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="connect_progress_system_boot">等待系統開機</string>
+    <string name="waiting_for_system_boot_completed">正在等待系統開機完成</string>
     <string name="connect_progress_preparation">準備連線</string>
     <string name="connect_progress_device">連接 iPhone</string>
     <string name="connect_progress_control">配對與驗證</string>
