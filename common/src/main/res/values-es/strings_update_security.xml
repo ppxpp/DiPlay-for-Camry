@@ -1,5 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<resources>
-    <string name="update_security_blocked">El DiPlay que has instalado tiene una firma distinta de la versión oficial y puede haber sido reempaquetado o modificado. Las actualizaciones están en pausa. Reinstala la versión oficial desde https://diplay.mgulu.com.</string>
-    <string name="update_security_ack">Entendido</string>
-</resources>

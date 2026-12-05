@@ -1,6 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<resources>
-    <string name="airplay_session_timeout">انتهت مهلة إعداد جلسة CarPlay</string>
-    <string name="airplay_first_frame_timeout">لم تبدأ شاشة CarPlay في الوقت المحدد</string>
-    <string name="connection_help_camry_hotspot_band_conflict">أوقف نقطة الاتصال الحالية في السيارة ثم أعد المحاولة حتى يتمكن DiPlay من تشغيل نقطة اتصال 5 GHz.</string>
-</resources>

@@ -25,7 +25,8 @@ object AppLocale {
 
     const val ITALIAN = "it"
 
-    val ALL = listOf(SYSTEM, ENGLISH, SIMPLIFIED_CHINESE, TRADITIONAL_CHINESE, ARABIC, RUSSIAN, SPANISH, UKRAINIAN, JAPANESE, ITALIAN)
+    /** Selectable languages. Only Chinese resources ship; the values/ fallback stays English. */
+    val ALL = listOf(SYSTEM, SIMPLIFIED_CHINESE, TRADITIONAL_CHINESE)
 
     private const val PREFS = "diplay"
     private const val KEY_LANGUAGE = "app_language"

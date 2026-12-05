@@ -18,6 +18,8 @@ public final class PioneerHudFilterHelper {
     static final String TPS = "jp.pioneer.ceam.thirdpartyservice";
     static final String ROOT = "/data/local/tmp/diplay-hud-filter";
     private static final String INJECTOR_SHA = "7caeb6014c15bc5df22cbb64ee8b639ba824a9a05a6cd90962d8877c7c303e8e";
+    /** The APK ships the verified Frida archive; the raw 21 MB binary would cost ~4 MB more. */
+    private static final String INJECTOR_XZ_SHA = "7569bd8f9016eba5ba30a082a5db85ef4aa93ef10dbc4d464a26582731d0b7db";
 
 
     static void run(JSONObject request, File files, PioneerRootHudService host) throws Exception {
@@ -61,7 +63,16 @@ public final class PioneerHudFilterHelper {
             write(status, "{}", 1000, 0644);
             File injector = new File(area, "injector"), script = new File(area, "filter.js"), runtimeHost = new File(area, "runtime-host");
             try (ZipFile apk = new ZipFile(request.getString("apk"))) {
-                extract(apk, "pioneer-hud-injector", injector, 0755, 32 * 1024 * 1024);
+                // The decompressed binary is reused across HUD restarts; the area is root-owned.
+                if (!injector.isFile() || !sha(injector).equals(INJECTOR_SHA)) {
+                    File archive = new File(area, "injector.xz");
+                    extract(apk, "pioneer-hud-injector.xz", archive, 0644, 8 * 1024 * 1024);
+                    if (!sha(archive).equals(INJECTOR_XZ_SHA))
+                        throw new IOException("HUD_FILTER_INJECTOR_ARCHIVE_MISMATCH");
+                    decompress(archive, injector);
+                    if (!archive.delete() && archive.exists())
+                        throw new IOException("HUD_FILTER_INJECTOR_ARCHIVE_CLEANUP");
+                }
                 extract(apk, "pioneer-hud-filter.js", script, 0644, 65536);
                 extract(apk, "pioneer-hud-runtime-host", runtimeHost, 0755, 131072);
             }
@@ -165,6 +176,26 @@ public final class PioneerHudFilterHelper {
                 Os.fchown(out.getFD(), 0, 0); Os.fchmod(out.getFD(), mode); out.getFD().sync();
             }
             // Never truncate an executable inode that a legacy process may still have mapped.
+            Os.rename(stage.getPath(), dest.getPath());
+        } finally { stage.delete(); }
+    }
+
+    /** Decompress the verified Frida archive into the cached executable. */
+    private static void decompress(File archive, File dest) throws Exception {
+        File stage = new File(dest.getPath() + ".stage");
+        try {
+            try (InputStream in = new org.tukaani.xz.XZInputStream(
+                    new BufferedInputStream(new FileInputStream(archive)));
+                 FileOutputStream out = PioneerRootFiles.output(stage.getPath(),
+                     OsConstants.O_CREAT | OsConstants.O_TRUNC | OsConstants.O_WRONLY | OsConstants.O_NOFOLLOW, 0755)) {
+                byte[] bytes = new byte[8192]; int count, total = 0;
+                while ((count = in.read(bytes)) >= 0) {
+                    total += count;
+                    if (total > 32 * 1024 * 1024) throw new IOException("HUD_FILTER_ASSET_SIZE");
+                    out.write(bytes, 0, count);
+                }
+                Os.fchown(out.getFD(), 0, 0); Os.fchmod(out.getFD(), 0755); out.getFD().sync();
+            }
             Os.rename(stage.getPath(), dest.getPath());
         } finally { stage.delete(); }
     }

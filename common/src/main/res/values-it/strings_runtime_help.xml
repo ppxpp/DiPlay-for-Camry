@@ -1,6 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<resources>
-    <string name="airplay_session_timeout">Timeout durante l’avvio della sessione CarPlay</string>
-    <string name="airplay_first_frame_timeout">Lo schermo CarPlay non si è avviato in tempo</string>
-    <string name="connection_help_camry_hotspot_band_conflict">Disattiva l’hotspot attuale del veicolo e riprova per consentire a DiPlay di avviare un hotspot a 5 GHz.</string>
-</resources>

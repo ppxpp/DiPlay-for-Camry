@@ -45,6 +45,18 @@ android {
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
     }
 
+    // Only the shipped Chinese UI is packaged; dependency translations are stripped too.
+    androidResources {
+        localeFilters += listOf("en", "zh-rCN", "zh-rTW")
+    }
+
+    // PQC attribute tables are never used (MFi needs ECDSA/ECDH only) and cost ~1.2 MB.
+    packaging {
+        resources {
+            excludes += "org/bouncycastle/pqc/**"
+        }
+    }
+
 
     if (!sourceOnlyBuild) sourceSets.getByName("main").assets.directories.add(localAuthenticationAssets.absolutePath)
 

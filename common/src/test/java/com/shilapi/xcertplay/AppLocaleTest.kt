@@ -20,10 +20,10 @@ class AppLocaleTest {
     private val manager get() = context.getSystemService(LocaleManager::class.java)
 
     @Test fun pickerAndSystemSettingsShareTheSamePreference() {
-        AppLocale.save(context, AppLocale.ARABIC)
-        assertEquals("ar", manager.applicationLocales.toLanguageTags())
-        manager.applicationLocales = LocaleList.forLanguageTags("es")
-        assertEquals(AppLocale.SPANISH, AppLocale.preference(context))
+        AppLocale.save(context, AppLocale.SIMPLIFIED_CHINESE)
+        assertEquals("zh-CN", manager.applicationLocales.toLanguageTags())
+        manager.applicationLocales = LocaleList.forLanguageTags("zh-TW")
+        assertEquals(AppLocale.TRADITIONAL_CHINESE, AppLocale.preference(context))
         assertSame(context, AppLocale.wrap(context))
         AppLocale.save(context, AppLocale.SYSTEM)
         assertTrue(manager.applicationLocales.isEmpty)
@@ -50,12 +50,12 @@ class AppLocaleTest {
     }
 
     @Test @Config(sdk = [28, 32])
-    fun olderAndroidWrapsArabicAndReturnsToSystemWithoutChangingGlobalResources() {
+    fun olderAndroidWrapsChineseAndReturnsToSystemWithoutChangingGlobalResources() {
         val original = context.resources.configuration.locales.toLanguageTags()
-        AppLocale.save(context, AppLocale.ARABIC)
+        AppLocale.save(context, AppLocale.SIMPLIFIED_CHINESE)
         val wrapped = AppLocale.wrap(context)
-        assertEquals(Locale("ar"), wrapped.resources.configuration.locales[0])
-        assertEquals(View.LAYOUT_DIRECTION_RTL, wrapped.resources.configuration.layoutDirection)
+        assertEquals(Locale.SIMPLIFIED_CHINESE, wrapped.resources.configuration.locales[0])
+        assertEquals(View.LAYOUT_DIRECTION_LTR, wrapped.resources.configuration.layoutDirection)
         assertEquals(original, context.resources.configuration.locales.toLanguageTags())
         AppLocale.save(context, AppLocale.SYSTEM)
         assertSame(context, AppLocale.wrap(context))
@@ -102,23 +102,6 @@ class AppLocaleTest {
         val wrapped = AppLocale.wrap(context)
         assertEquals("zh-TW", wrapped.resources.configuration.locales.toLanguageTags())
         assertEquals("應用程式語言", wrapped.getString(R.string.language_app_language))
-    }
-
-    @Test fun japaneseIsSelectableOnAndroid13() {
-        AppLocale.save(context, AppLocale.JAPANESE)
-        assertEquals("ja", manager.applicationLocales.toLanguageTags())
-        assertEquals(AppLocale.JAPANESE, AppLocale.preference(context))
-        assertEquals("日本語", AppLocale.displayName(context, AppLocale.JAPANESE))
-        assertSame(context, AppLocale.wrap(context))
-    }
-
-    @Test @Config(sdk = [28, 32])
-    fun japaneseWorksOnOlderAndroidAndUsesTranslatedResources() {
-        AppLocale.save(context, AppLocale.JAPANESE)
-        val wrapped = AppLocale.wrap(context)
-        assertEquals("ja", wrapped.resources.configuration.locales.toLanguageTags())
-        assertEquals("アプリの言語", wrapped.getString(R.string.language_app_language))
-        assertEquals(View.LAYOUT_DIRECTION_LTR, wrapped.resources.configuration.layoutDirection)
     }
 
     @Test @Config(sdk = [28, 32])

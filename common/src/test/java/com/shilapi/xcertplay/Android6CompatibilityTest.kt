@@ -15,16 +15,16 @@ import org.robolectric.util.ReflectionHelpers
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [23], qualifiers = "en-sw400dp-w400dp-h800dp-mdpi", manifest = Config.NONE)
 class Android6CompatibilityTest {
-    @Test fun languageAndScalingPreserveArabicOnAndroid6() {
+    @Test fun languageAndScalingPreserveChineseOnAndroid6() {
         val app = RuntimeEnvironment.getApplication()
-        AppLocale.save(app, AppLocale.ARABIC)
+        AppLocale.save(app, AppLocale.SIMPLIFIED_CHINESE)
         val wrapped = AppLocale.wrap(app)
         val scaled = InterfaceSize.override(Configuration(wrapped.resources.configuration), 150)!!
         val override = InterfaceSize.contextOverride(scaled)
-        assertEquals("ar", ConfigurationCompat.getLocales(override)[0]!!.language)
-        assertEquals(View.LAYOUT_DIRECTION_RTL, override.layoutDirection)
+        assertEquals("zh", ConfigurationCompat.getLocales(override)[0]!!.language)
+        assertEquals(View.LAYOUT_DIRECTION_LTR, override.layoutDirection)
         AppLocale.enforce(wrapped)
-        assertEquals("ar", ConfigurationCompat.getLocales(wrapped.resources.configuration)[0]!!.language)
+        assertEquals("zh", ConfigurationCompat.getLocales(wrapped.resources.configuration)[0]!!.language)
     }
 
     @Test fun activityAndEverySettingsCategoryOpenOnAndroid6() {
