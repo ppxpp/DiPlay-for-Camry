@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="connect_progress_preparation">Підготовка</string>
+    <string name="connect_progress_system_boot">Очікування завантаження системи</string>
+    <string name="waiting_for_system_boot_completed">Очікування завершення завантаження системи</string>
     <string name="connect_progress_device">Зв’язок з iPhone</string>
     <string name="connect_progress_control">Сполучення й перевірка</string>
     <string name="connect_progress_network">Мережа</string>

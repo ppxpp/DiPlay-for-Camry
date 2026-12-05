@@ -372,9 +372,11 @@ class BluetoothSuspendLifecycleTest {
         val diagnosticLogs = mutableListOf<String>()
         val diagnostics = WirelessStartupDiagnostics({ "unused" }, diagnosticLogs::add)
         field("wirelessDiagnostics").set(controller, diagnostics)
+        val modules = com.shilapi.xcertplay.orchestration.WirelessModuleCoordinator({ false }, {})
         val listener = CarPlayController::class.java.getDeclaredMethod("wirelessSessionListener",
-            Int::class.javaPrimitiveType, FirstTcpWatchdog::class.java)
-            .apply { isAccessible = true }.invoke(controller, 1, watchdog) as AirPlaySessionListener
+            Int::class.javaPrimitiveType, FirstTcpWatchdog::class.java,
+            com.shilapi.xcertplay.orchestration.WirelessModuleCoordinator::class.java)
+            .apply { isAccessible = true }.invoke(controller, 1, watchdog, modules) as AirPlaySessionListener
         val failure = AtomicReference<Throwable>()
         lateinit var activation: Thread
         try {

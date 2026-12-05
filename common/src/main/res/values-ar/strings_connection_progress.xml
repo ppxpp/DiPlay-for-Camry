@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="connect_progress_preparation">التحضير</string>
+    <string name="connect_progress_system_boot">انتظار تشغيل النظام</string>
+    <string name="waiting_for_system_boot_completed">جارٍ الانتظار حتى يكتمل تشغيل النظام</string>
     <string name="connect_progress_device">ربط iPhone</string>
     <string name="connect_progress_control">الاقتران والمصادقة</string>
     <string name="connect_progress_network">الشبكة</string>

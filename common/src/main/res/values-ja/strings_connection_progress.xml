@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="connect_progress_system_boot">システム起動待ち</string>
+    <string name="waiting_for_system_boot_completed">システムの起動完了を待っています</string>
     <string name="connect_progress_permissions">権限</string>
     <string name="connect_progress_channel">データチャネルを開始</string>
     <string name="connect_progress_task_reused">満たされています／再利用</string>

@@ -69,6 +69,7 @@ class CarPlayHostSettingsTest {
         setField("activeDisplaySize", size)
         CarPlayBackgroundSession::class.java.getDeclaredField("owner").apply { isAccessible = true }
             .set(CarPlayBackgroundSession, activity)
+        DiPlayPreferences.saveAutoConnect(activity, true)
         AirPlayPersistence.saveMfiTarget(activity, MfiTarget.USB_CH341)
         AirPlayPersistence.saveWirelessHotspotMode(activity, WirelessHotspotMode.WIFI_P2P)
         invoke("loadPersistedSettings")

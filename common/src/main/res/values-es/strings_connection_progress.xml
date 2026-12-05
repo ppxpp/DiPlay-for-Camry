@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="connect_progress_preparation">Preparación</string>
+    <string name="connect_progress_system_boot">Esperando el arranque del sistema</string>
+    <string name="waiting_for_system_boot_completed">Esperando a que el sistema termine de arrancar</string>
     <string name="connect_progress_device">Enlace iPhone</string>
     <string name="connect_progress_control">Emparejar y autenticar</string>
     <string name="connect_progress_network">Red</string>
