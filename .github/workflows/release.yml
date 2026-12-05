@@ -177,16 +177,30 @@ jobs:
           }
           APKSIGNER="$(find "${ANDROID_HOME:-${ANDROID_SDK_ROOT}}/build-tools" -mindepth 2 -maxdepth 2 -type f -name apksigner | sort -V | tail -n 1)"
           test -n "$APKSIGNER" || { echo "::error::apksigner was not found"; exit 1; }
+          echo "apksigner: $APKSIGNER ($("$APKSIGNER" version 2>/dev/null | head -n 1))"
           SIGNER_OUTPUT="$("$APKSIGNER" verify --print-certs -v "$APK" 2>&1)"
-          SIGNER_COUNT="$(printf '%s\n' "$SIGNER_OUTPUT" | sed -n 's/^Number of signers: //p' | head -n 1)"
+          SIGNER_COUNT="$(printf '%s\n' "$SIGNER_OUTPUT" | sed -n 's/^Number of signers: *//p' | head -n 1)"
           test "$SIGNER_COUNT" = "1" || {
+            echo "$SIGNER_OUTPUT"
             echo "::error::Release APK must have exactly one signer, found '$SIGNER_COUNT'"
             exit 1
           }
+          # apksigner's human-readable labels differ between build-tools versions,
+          # so take the first 64-hex value on the certificate SHA-256 line.
           APK_CERT_SHA256="$(printf '%s\n' "$SIGNER_OUTPUT" \
-            | sed -n 's/^Signer #1 certificate SHA-256 digest: //p' \
+            | grep -i 'certificate.*SHA-256.*digest' \
+            | grep -oE '[0-9a-fA-F]{64}' \
             | head -n 1 \
             | tr 'A-F' 'a-f')"
+          if [ -z "$APK_CERT_SHA256" ]; then
+            echo "$SIGNER_OUTPUT"
+            # Fallback: read the v1 JAR certificate directly; independent of apksigner's text format.
+            APK_CERT_SHA256="$(keytool -printcert -jarfile "$APK" 2>/dev/null \
+              | sed -n 's/^[[:space:]]*SHA256: //p' \
+              | head -n 1 \
+              | tr -d ':' \
+              | tr 'A-F' 'a-f')"
+          fi
           test "$APK_CERT_SHA256" = "$OFFICIAL_SIGNING_CERT_SHA256" || {
             echo "::error::Release APK certificate $APK_CERT_SHA256 does not match expected $OFFICIAL_SIGNING_CERT_SHA256"
             exit 1
