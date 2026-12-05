@@ -41,7 +41,8 @@ internal object PioneerBlueforceNative {
                 while(offset<data.size) {
                     check(!closed.get() && !cancelled.get()) { "Pioneer transport stopped" }
                     val size=minOf(4096,data.size-offset)
-                    check(write(data.copyOfRange(offset,offset+size))==0) { "Pioneer serial send failed" }
+                    val result=write(data.copyOfRange(offset,offset+size))
+                    check(result==0) { "Pioneer serial send failed result=$result" }
                     offset+=size
                 }
             }

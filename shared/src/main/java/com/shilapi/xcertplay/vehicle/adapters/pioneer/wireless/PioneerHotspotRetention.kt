@@ -12,6 +12,7 @@ import java.util.concurrent.TimeUnit
 /** Keeps only an owned, fully prepared AP; the CarPlay controller owns no idle resources. */
 object PioneerHotspotRetention {
     const val RETENTION_NEVER = -1
+    private const val RETRY_RETENTION_SECONDS = 20
     private const val RETENTION_KEY = "camry_hotspot_retention_seconds"
     private val worker=Executors.newSingleThreadScheduledExecutor { job -> Thread(job,"pioneer-hotspot-retention").apply { isDaemon=true } }
     @Volatile private var app: Application?=null
@@ -50,6 +51,26 @@ object PioneerHotspotRetention {
             runCatching { checkNotNull(context.startService(Intent(context,PioneerHotspotRetentionService::class.java))) }
                 .onFailure { clearAsync() }
         } else stopIdleService()
+    }
+
+    @Synchronized internal fun retainForRetry(context: Context, hotspot: OwnedPioneerHotspot) {
+        initialize(context)
+        val configured = retention(context)
+        val keep = configured == RETENTION_NEVER
+        val delay = if (keep) configured else maxOf(RETRY_RETENTION_SECONDS, configured)
+        if (keep) hotspot.markRetainedKeep()
+        slot.retain(hotspot, delay, keep)
+        android.util.Log.i(
+            "PioneerHotspot",
+            "Vehicle AP retained for automatic retry seconds=${if (keep) "forever" else delay} idle=${slot.hasIdle()}",
+        )
+        if (slot.hasIdle()) {
+            runCatching {
+                checkNotNull(context.startService(Intent(context, PioneerHotspotRetentionService::class.java)))
+            }.onFailure { clearAsync() }
+        } else {
+            stopIdleService()
+        }
     }
     fun retention(context: Context): Int {
         val prefs = context.getSharedPreferences("diplay_car_hotspot", Context.MODE_PRIVATE)

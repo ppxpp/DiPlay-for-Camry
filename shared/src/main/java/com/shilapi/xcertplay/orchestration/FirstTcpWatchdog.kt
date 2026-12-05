@@ -54,6 +54,14 @@ internal class FirstTcpWatchdog(
         return true
     }
 
+    @Synchronized fun rearmForRetry() {
+        cancel()
+        terminated = false
+        firstStartNanos = null
+        firstAcceptNanos = null
+        success = false
+    }
+
     private fun expire() {
         val timeout = synchronized(this) {
             if (terminated || success || firstStartNanos == null) return

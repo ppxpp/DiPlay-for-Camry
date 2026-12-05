@@ -126,6 +126,29 @@ public final class PioneerRootHotspotService {
         }
         if(!current.call())throw new InterruptedException("Hotspot cancelled");
         File result=scratch(files,owner.getInt("uid"),"pioneer-hotspot-"+token+"-");
+        final java.util.concurrent.atomic.AtomicBoolean finished = new java.util.concurrent.atomic.AtomicBoolean();
+        Thread cancellationWatch = new Thread(() -> {
+            while (!finished.get()) {
+                try {
+                    if (!current.call()) {
+                        // The helper's shell supervisor watches this sidecar. Creating it here
+                        // makes an app-side deadline terminate a blocked command instead of
+                        // leaving the hotspot lane occupied until the shell timeout expires.
+                        try (FileOutputStream cancel = new FileOutputStream(result.getPath()+".cancel")) {
+                            cancel.write(1); cancel.getFD().sync();
+                        } catch (Exception ignored) { }
+                        return;
+                    }
+                    Thread.sleep(50);
+                } catch (InterruptedException stopped) {
+                    return;
+                } catch (Exception ignored) {
+                    return;
+                }
+            }
+        }, "pioneer-hotspot-cancel-watch");
+        cancellationWatch.setDaemon(true);
+        cancellationWatch.start();
         try {
             // The shared root process was loaded from the authenticated owner's APK.
             Class<?> helper=Class.forName(HELPER,true,PioneerRootHotspotService.class.getClassLoader());
@@ -157,7 +180,11 @@ public final class PioneerRootHotspotService {
                 throw new PioneerRootIpc.CompletionUnknown("EARLY_AP_COMPLETION_UNKNOWN boot_pending_no_replay",failure);
             }
             throw failure;
-        } finally { retire(result); }
+        } finally {
+            finished.set(true);
+            cancellationWatch.interrupt();
+            retire(result);
+        }
     }
     private static final CallbackLane callbacks = new CallbackLane();
 

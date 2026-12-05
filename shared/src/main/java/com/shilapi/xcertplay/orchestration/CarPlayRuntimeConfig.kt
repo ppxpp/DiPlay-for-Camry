@@ -74,6 +74,7 @@ class CarPlayRuntimeConfig(
     val wifiP2pPreferredChannel: Int = WifiP2pChannels.AUTO,
     val existingWifiSsid: String = "",
     val existingWifiPassphrase: String = "",
+    val waitForBootCompleted: Boolean = false,
     val reconcileCamryBootHotspot: Boolean = false,
 ) {
     init {

@@ -21,6 +21,26 @@ import java.util.Collections
 import java.util.UUID
 import org.json.JSONObject
 
+internal object HotspotTransitionRecovery {
+    fun modeTransitionSettled(apState: Int, interfacePresent: Boolean, wifiState: Int): Boolean =
+        (apState == 13 && interfacePresent) ||
+            (apState == 11 && !interfacePresent &&
+                wifiState !in setOf(WifiManager.WIFI_STATE_ENABLING, WifiManager.WIFI_STATE_DISABLING,
+                    WifiManager.WIFI_STATE_UNKNOWN))
+
+    fun staTransitionSettled(
+        apState: Int,
+        interfacePresent: Boolean,
+        wifiState: Int,
+        expectedWifiEnabled: Boolean,
+    ): Boolean {
+        if (apState != 11 || interfacePresent ||
+            wifiState in setOf(WifiManager.WIFI_STATE_ENABLING, WifiManager.WIFI_STATE_DISABLING,
+                WifiManager.WIFI_STATE_UNKNOWN)) return false
+        return (wifiState == WifiManager.WIFI_STATE_ENABLED) == expectedWifiEnabled
+    }
+}
+
 /** A vehicle AP lease; it never stops an AP borrowed from another owner. */
 internal class OwnedPioneerHotspot(private val context: Context, @Volatile private var isCancelled: () -> Boolean,
     private var log: (String) -> Unit, private val reconcileBootHotspot: Boolean = false) : WirelessHotspotManager {
@@ -133,9 +153,9 @@ internal class OwnedPioneerHotspot(private val context: Context, @Volatile priva
                 earlyStart()
             } else false
             if (early) {
-                val lease = JSONObject(journal.readText())
-                val owned = lease.optBoolean("creationStarted")
-                state!!.put("created", owned).put("creationStarted", owned).put("localOnly", localOnly && owned)
+                // earlyStart() only runs after observing AP_STATE_DISABLED and returns
+                // only after the helper confirms AP enabled. This app now owns that AP.
+                state!!.put("created", true).put("creationStarted", true).put("localOnly", localOnly)
                 save()
             }
             if(initial==11 && !early) {
@@ -180,6 +200,7 @@ internal class OwnedPioneerHotspot(private val context: Context, @Volatile priva
             val address=Collections.list(iface.inetAddresses).filterIsInstance<Inet4Address>().singleOrNull {
                 !it.isLoopbackAddress && !it.isLinkLocalAddress
             } ?: error("Vehicle AP IPv4 address unavailable")
+            persistOemMode(2, "hotspot-ready")
             WirelessHotspotInfo(config.SSID,config.preSharedKey,Iap2WirelessSecurity.WPA_WPA2,
                 (radio.frequency-5000)/5,radio.frequency,mac,"bcm1",address,"5 GHz",
                 WirelessHotspotBackend.PIONEER_VEHICLE, listOf(address),iface.hardwareAddress).also {
@@ -402,19 +423,19 @@ internal class OwnedPioneerHotspot(private val context: Context, @Volatile priva
         log("hotspot validate parts current=${t1-t0} ap=${t2-t1} iface=${t3-t2} config=${t4-t3} radio=${t5-t4}")
     }
     override fun connectionDiagnosticSnapshot()="vehicle_ap=${if(info!=null) "prepared" else "pending"} localOnly=${state?.optBoolean("localOnly")==true} phoneCellular=UNVERIFIED"
-    fun closeRetained() {
+    fun closeRetained() = closeWithMode(returnToSta = true)
+
+    fun closeAndRestoreSta() = closeWithMode(returnToSta = true)
+
+    private fun closeWithMode(returnToSta: Boolean) {
         closed = true
         commands.cancelPrewarm()
         synchronized(operation) {
-            try { cleanup(returnToSta = true) } finally { releaseLock() }
+            try { cleanup(returnToSta = returnToSta) } finally { releaseLock() }
         }
     }
 
-    override fun close() {
-        closed=true
-        commands.cancelPrewarm()
-        synchronized(operation) { try { cleanup() } finally { releaseLock() } }
-    }
+    override fun close() = closeWithMode(returnToSta = false)
     private fun cleanup(returnToSta: Boolean = false) {
         val saved=state ?: return
         try { release(saved,commands,returnToSta) } catch(failure: Throwable) {
@@ -423,10 +444,12 @@ internal class OwnedPioneerHotspot(private val context: Context, @Volatile priva
             throw failure
         }
         check(journal.delete() || !journal.exists()) { "Vehicle hotspot recovery record retained" }
+        runCatching { File(context.filesDir,"pioneer-wireless-cleanup-error.txt").delete() }
         state=null;info=null
     }
     private fun release(saved: JSONObject, runner: RootCommand, returnToSta: Boolean = false) {
         if(saved.getString("boot")==boot()) {
+            reconcilePendingTransitions(saved)
             check(!saved.optBoolean("staRestorePending") && !saved.optBoolean("modeTransitionPending")) {
                 "Previous vehicle Wi-Fi mode transition is unconfirmed"
             }
@@ -435,7 +458,9 @@ internal class OwnedPioneerHotspot(private val context: Context, @Volatile priva
                 // still be finishing; app-side state alone cannot decide whether AP is ours.
                 val result=runner.run(HotspotProbeAction.STOP_OWNED,true)
                 if(result.contains("localOnly=AP_NOT_ACQUIRED")) {
-                    if (apState() != 11) return
+                    // FAILED(14) is a terminal firmware state with no usable AP. It is safe to
+                    // continue into STA restoration; enabled/transitional states are not.
+                    if (apState() !in setOf(11, 14)) return
                 }
             } else runner.run(HotspotProbeAction.RELEASE,true)
             // STOP_OWNED confirms AP-off and removes all lease rules under the root lock.
@@ -445,13 +470,53 @@ internal class OwnedPioneerHotspot(private val context: Context, @Volatile priva
                     saved.put("staRestorePending", true)
                     saveLease(saved)
                     val root = com.shilapi.xcertplay.pioneer.PioneerRootSession
-                    root.request(context, "PROBE", JSONObject().put("action", "WIFI_POLICY").put("arg", "1"), 15_000)
+                    val policy = root.request(context, "PROBE",
+                        JSONObject().put("action", "WIFI_POLICY").put("arg", "1"), 15_000)
+                    check(policy.getInt("mode") == 1) { "OEM STA policy readback failed" }
                     if (wifi.wifiState != WifiManager.WIFI_STATE_ENABLED) {
                         root.request(context, "PROBE", JSONObject().put("action", "WIFI_STA_ON"), 25_000)
                     }
                     log("Vehicle AP released; STA ready")
                 } else restoreWifiSwitch(saved)
             }
+        }
+    }
+
+    private fun reconcilePendingTransitions(saved: JSONObject) {
+        if (!saved.optBoolean("staRestorePending") && !saved.optBoolean("modeTransitionPending")) return
+        val deadline = minOf(startupDeadline, SystemClock.elapsedRealtime() + 5_000)
+        while (true) {
+            val ap = runCatching { apState() }.getOrDefault(-1)
+            val interfacePresent = NetworkInterface.getByName("bcm1") != null
+            val wifiState = runCatching { wifi.wifiState }.getOrDefault(WifiManager.WIFI_STATE_UNKNOWN)
+            var changed = false
+            if (saved.optBoolean("modeTransitionPending") &&
+                HotspotTransitionRecovery.modeTransitionSettled(ap, interfacePresent, wifiState)) {
+                saved.remove("modeTransitionPending")
+                if (ap == 13) saved.put("modeChanged", true)
+                log("Vehicle hotspot recovery: cleared settled mode transition ap=$ap interface=$interfacePresent wifi=$wifiState")
+                changed = true
+            }
+            if (saved.optBoolean("staRestorePending") &&
+                HotspotTransitionRecovery.staTransitionSettled(
+                    ap,
+                    interfacePresent,
+                    wifiState,
+                    saved.optBoolean("wifiWasEnabled"),
+                )) {
+                saved.remove("staRestorePending")
+                log("Vehicle hotspot recovery: cleared settled STA transition ap=$ap interface=$interfacePresent wifi=$wifiState")
+                changed = true
+            }
+            if (changed) saveLease(saved)
+            if (!saved.optBoolean("staRestorePending") && !saved.optBoolean("modeTransitionPending")) return
+            if (SystemClock.elapsedRealtime() >= deadline) {
+                throw IllegalStateException(
+                    "Previous vehicle Wi-Fi transition remains unconfirmed " +
+                        "ap=$ap interface=$interfacePresent wifi=$wifiState",
+                )
+            }
+            Thread.sleep(100)
         }
     }
     private fun restoreWifiSwitch(saved: JSONObject) {
@@ -461,6 +526,23 @@ internal class OwnedPioneerHotspot(private val context: Context, @Volatile priva
             @Suppress("DEPRECATION")
             check(wifi.setWifiEnabled(original)) { "Vehicle Wi-Fi switch restore rejected" }
             log("Vehicle Wi-Fi switch restore requested enabled=$original")
+        }
+    }
+
+    private fun persistOemMode(mode: Int, reason: String) {
+        runCatching {
+            checkCurrent()
+            val result = com.shilapi.xcertplay.pioneer.PioneerRootSession.request(
+                context,
+                "PROBE",
+                JSONObject().put("action", "WIFI_POLICY").put("arg", mode.toString()),
+                15_000,
+            ) { !closed && !isCancelled() && SystemClock.elapsedRealtime() < startupDeadline }
+            val confirmed = result.optInt("mode", -1)
+            check(confirmed == mode) { "OEM Wi-Fi policy readback failed expected=$mode actual=$confirmed" }
+            log("Vehicle OEM Wi-Fi policy=$mode confirmed reason=$reason")
+        }.onFailure {
+            log("Vehicle OEM Wi-Fi policy=$mode persist failed reason=$reason error=${it.javaClass.simpleName}:${it.message}")
         }
     }
     private fun recoverPrevious(): JSONObject? {
