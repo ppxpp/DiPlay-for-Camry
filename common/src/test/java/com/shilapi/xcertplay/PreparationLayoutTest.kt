@@ -33,9 +33,9 @@ class PreparationLayoutTest {
         val viewport = CarPlayHostActivity::class.java.getDeclaredField("connectionPanel")
             .apply { isAccessible = true }.get(activity) as FrameLayout
         val preparationScroll = viewport.getChildAt(0) as android.widget.ScrollView
-        val content = preparationScroll.getChildAt(0) as LinearLayout
-        val noticeView = content.getChildAt(0) as TextView
-        val panel = content.getChildAt(1) as LinearLayout
+        val content = preparationScroll.getChildAt(0) as FrameLayout
+        val panel = content.getChildAt(0) as LinearLayout
+        val noticeView = content.getChildAt(1) as TextView
         val density = activity.resources.displayMetrics.density
         fun layout(widthDp: Int, heightDp: Int) {
             val width = (widthDp * density).toInt()
@@ -59,7 +59,10 @@ class PreparationLayoutTest {
             assertTrue(noticeView.lineCount > 0)
             assertEquals("Full notice must remain readable", noticeView.text.length,
                 noticeView.layout.getLineEnd(noticeView.lineCount - 1))
-            assertTrue("Notice must precede controls", noticeView.bottom <= panel.top)
+            // The notice is an overlay: the panel keeps the whole content height and is not pushed down.
+            assertEquals("Panel must fill the overlay container", 0, panel.top)
+            assertEquals("Panel height must not depend on the notice", content.height, panel.height)
+            assertTrue("Notice must stay inside the overlay", noticeView.bottom <= content.bottom)
             val last = panel.getChildAt(panel.childCount - 1)
             assertTrue("height=$heightDp bottom=${last.bottom} padding=${panel.paddingBottom} panel=${panel.height}", last.bottom + panel.paddingBottom <= panel.height)
             assertEquals(0, preparationScroll.scrollY)
@@ -67,7 +70,7 @@ class PreparationLayoutTest {
                 // Short viewports scroll the preparation content instead of shrinking its text.
                 assertTrue("height=$heightDp", preparationScroll.canScrollVertically(1))
                 assertFalse("height=$heightDp", preparationScroll.canScrollVertically(-1))
-                val overflow = panel.top + last.bottom + panel.paddingBottom - viewport.height
+                val overflow = last.bottom + panel.paddingBottom - viewport.height
                 assertTrue("height=$heightDp overflow=$overflow scrollable=${content.height - viewport.height}",
                     overflow <= content.height - viewport.height + 1)
             } else {

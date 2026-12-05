@@ -9,6 +9,7 @@ import android.widget.ScrollView
 import android.widget.TextView
 import com.shilapi.xcertplay.host.R
 import org.junit.After
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -59,11 +60,13 @@ class FreeSafetyNoticeVisibilityTest {
         val viewport = CarPlayHostActivity::class.java.getDeclaredField("connectionPanel")
             .apply { isAccessible = true }.get(activity) as FrameLayout
         val scroll = viewport.getChildAt(0) as ScrollView
-        val content = scroll.getChildAt(0) as LinearLayout
+        val content = scroll.getChildAt(0) as FrameLayout
         val notice = activity.getString(R.string.home_license_notice)
 
         assertFalse(descendants(content).filterIsInstance<TextView>().any { it.text.toString() == notice })
-        assertTrue(content.getChildAt(0) !is TextView)
+        // Without the notice the panel is the only child, so no hidden spacing remains.
+        assertEquals(1, content.childCount)
+        assertTrue(content.getChildAt(0) is LinearLayout)
     }
 
     private fun descendants(view: View): Sequence<View> = sequence {
