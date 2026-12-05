@@ -10,4 +10,6 @@
     <string name="settings_camry_disabled">Адаптация выключена: подключение как к обычному устройству</string>
     <string name="settings_camry_detected">Автоопределение: Camry A Navigation распознана; адаптация включена</string>
     <string name="settings_camry_not_detected">Автоопределение: Camry A Navigation не распознана; адаптация выключена</string>
+    <string name="settings_camry_wait_for_boot_completed">Ждать завершения загрузки системы перед созданием точки доступа</string>
+    <string name="settings_camry_wait_for_boot_completed_description">Во время загрузки головного устройства DiPlay ждёт завершения загрузки Android, прежде чем создать точку доступа, чтобы избежать конфликтов инициализации Wi-Fi. Если система уже загружена, дополнительного ожидания нет.Изменение вступит в силу при следующем подключении.</string>
 </resources>

@@ -83,11 +83,13 @@ internal object CamryApplicationSettingsSection {
                     PioneerManagedApplication.AMAP -> R.string.settings_camry_apps_amap
                     PioneerManagedApplication.TENCENT_MAP -> R.string.settings_camry_apps_tencent_map
                     PioneerManagedApplication.TENCENT_SPEECH -> R.string.settings_camry_apps_tencent_speech
+                    PioneerManagedApplication.EOM -> R.string.settings_camry_apps_eom
                 })
                 val description = context.getString(when (target) {
                     PioneerManagedApplication.AMAP -> R.string.settings_camry_apps_amap_description
                     PioneerManagedApplication.TENCENT_MAP -> R.string.settings_camry_apps_tencent_map_description
                     PioneerManagedApplication.TENCENT_SPEECH -> R.string.settings_camry_apps_tencent_speech_description
+                    PioneerManagedApplication.EOM -> R.string.settings_camry_apps_eom_description
                 })
                 indexText(title); indexText(description)
                 rows[target] = SettingsWidgets.createSwitchRow(context, title, description, false, theme,

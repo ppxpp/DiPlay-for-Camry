@@ -10,4 +10,6 @@
     <string name="settings_camry_disabled">Адаптацію вимкнено: підключення як до звичайного пристрою</string>
     <string name="settings_camry_detected">Автовизначення: Camry A Navigation розпізнано; адаптацію ввімкнено</string>
     <string name="settings_camry_not_detected">Автовизначення: Camry A Navigation не розпізнано; адаптацію вимкнено</string>
+    <string name="settings_camry_wait_for_boot_completed">Чекати завершення завантаження системи перед створенням точки доступу</string>
+    <string name="settings_camry_wait_for_boot_completed_description">Під час завантаження головного пристрою DiPlay чекає завершення завантаження Android, перш ніж створити точку доступу, щоб уникнути конфліктів ініціалізації Wi-Fi. Якщо система вже завантажена, додаткового очікування немає.Зміна набуде чинності під час наступного підключення.</string>
 </resources>

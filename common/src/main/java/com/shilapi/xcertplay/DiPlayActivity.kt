@@ -218,6 +218,7 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
     private var pendingCarHotspotSetup = false
     private var hotspotJoinControls: HotspotJoinControls? = null
     private var setupError: String? = null
+    private var officialSourceNoticeDialog: AlertDialog? = null
     private var status: TextView? = null
     private var homeCardTitle: TextView? = null
     private var homeConnectionHint: TextView? = null
@@ -230,7 +231,6 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
     private var initialLaunch = true
     private var forwardingToProjection = false
     private var disclaimerAcknowledged = false
-    private var officialSourceNoticeDialog: AlertDialog? = null
     private var updateSecurityNoticeDialog: AlertDialog? = null
     private var notificationTransport = true
     private var notificationAnalyticsSource = "manual"
@@ -420,6 +420,7 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
         PioneerDebugIntegration.ensure(this)
         com.shilapi.xcertplay.vehicle.runtime.VehicleMediaRuntime.prepareCompanion(this)
         com.shilapi.xcertplay.pioneer.CamryDayNight.start()
+        com.shilapi.xcertplay.pioneer.CamryApplicationDefaults.applyOnce(applicationContext)
         disclaimerAcknowledged = savedInstanceState?.getBoolean("disclaimer_ack") ?: false
         if (isLauncherIntent(intent) && !disclaimerAcknowledged && !Disclaimer.acceptedForCurrentVersion(this)) {
             page = "disclaimer"
@@ -2235,6 +2236,13 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
             card.addView(label(getString(R.string.settings_camry_description), 14, MUTED))
             updateStatus()
             card.addView(status)
+            card.addView(space(12))
+            toggle(card, getString(R.string.settings_camry_wait_for_boot_completed),
+                getString(R.string.settings_camry_wait_for_boot_completed_description),
+                AirPlayPersistence.loadWaitForBootCompleted(this)) { wait ->
+                AirPlayPersistence.saveWaitForBootCompleted(this, wait)
+                markReconnectNeeded()
+            }
             // Head-unit-specific controls are spread flat in this card: on this page Camry already
             // means this Pioneer head unit, so they need no separate Pioneer card.
             card.addView(space(12))

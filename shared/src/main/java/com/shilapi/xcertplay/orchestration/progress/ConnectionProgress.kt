@@ -86,7 +86,7 @@ class ConnectionProgress(
     private val started = clock()
     private var entered = started
     private var ended: Long? = null
-    private var current = ConnectionStep.PREPARATION
+    private var current = stepsFor(wireless, channel).first()
     @Volatile private var outcome = ConnectionOutcome.CONNECTING
     private val durations = linkedMapOf<ConnectionStep, Long>()
     private val visited = linkedSetOf(current)

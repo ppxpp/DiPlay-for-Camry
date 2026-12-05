@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="connect_progress_preparation">准备连接</string>
+    <string name="connect_progress_system_boot">等待系统开机完成</string>
+    <string name="waiting_for_system_boot_completed">正在等待系统开机完成</string>
     <string name="connect_progress_device">连接 iPhone</string>
     <string name="connect_progress_control">配对与认证</string>
     <string name="connect_progress_network">建立网络</string>
@@ -61,4 +63,5 @@
     <string name="connect_task_network_ready">确认网络就绪</string>
     <string name="connect_progress_wait_root">等待授权服务 · %1$s 秒</string>
     <string name="connect_task_session_auth">完成会话认证</string>
+    <string name="connect_progress_vehicle_preparation">系统就绪与准备</string>
 </resources>

@@ -309,6 +309,8 @@ class CarPlayHostActivity : ComponentActivity() {
         manualHotspotInterface = manualHotspotInterface,
         existingWifiSsid = existingWifiSsid,
         existingWifiPassphrase = existingWifiPassphrase,
+        waitForBootCompleted = wirelessEnabled && com.shilapi.xcertplay.pioneer.CamryAdaptation.enabled(this) &&
+            AirPlayPersistence.loadWaitForBootCompleted(this),
         reconcileCamryBootHotspot = wirelessEnabled && BootReceiver.consumeBootHotspotCheck(),
         locationReportingEnabled = locationReportingEnabled,
         availableCurrentMilliAmps = AirPlayPersistence.loadUsbChargingCurrent(this).milliAmps,
@@ -3739,6 +3741,22 @@ class CarPlayHostActivity : ComponentActivity() {
                 addView(closeButton, buttonParams)
             }
         }
+        val backToDiPlayHome = DiPlayButton(this).apply {
+            text = getString(R.string.back_to_diplay)
+            textSize = 17f
+            minHeight = dp(SWIPE_ACTION_HEIGHT_DP)
+            style(DiPlayButtonKind.SECONDARY, overlayPalette, overlay = true)
+            // Leave the menu like the full-settings link, but keep the live CarPlay session.
+            setOnClickListener { leaveSettingsMenu { showDiPlayHome() } }
+        }
+        val footerActions = LinearLayout(this@CarPlayHostActivity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(backToDiPlayHome, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            // GONE disconnect leaves the whole row to the home button; a live session splits it evenly.
+            addView(disconnectButton, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                .apply { marginStart = dp(12) })
+        }
         val footer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = swipeMenuChrome(bottomCornersOnly = true)
@@ -3746,7 +3764,7 @@ class CarPlayHostActivity : ComponentActivity() {
                 dp(SWIPE_CHROME_PADDING_DP), dp(SWIPE_CHROME_PADDING_DP))
             addView(save, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT))
-            addView(disconnectButton, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+            addView(footerActions, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(12) })
         }
         panel.addView(LinearLayout(this).apply {
@@ -6521,6 +6539,7 @@ class CarPlayHostActivity : ComponentActivity() {
         val diagnosticLog = sessionLog
         teardownExecutor.execute {
             val started = System.nanoTime()
+            if (automaticRetry && wirelessEnabled) oldController?.preserveWirelessApForRestart()
             oldController?.close()
             val completed = oldController?.awaitClosedForRestart(CONTROLLER_CLOSE_TIMEOUT_MILLIS) {
                 shuttingDown.get() || generation != restartGeneration
@@ -7477,6 +7496,7 @@ class CarPlayHostActivity : ComponentActivity() {
         CarPlayStatus.WaitingForMfi -> res.getString(R.string.waiting_for_mfi_coprocessor)
         CarPlayStatus.RequestingMfiPermission -> res.getString(R.string.requesting_mfi_usb_permission)
         CarPlayStatus.MfiReady -> res.getString(R.string.mfi_authentication_ready)
+        CarPlayStatus.WaitingForSystemBoot -> res.getString(R.string.waiting_for_system_boot_completed)
         CarPlayStatus.StartingHotspot -> res.getString(if (wirelessHotspotMode == WirelessHotspotMode.EXISTING_WIFI)
             R.string.existing_wifi_attaching else R.string.starting_wireless_hotspot)
         is CarPlayStatus.HotspotReady ->

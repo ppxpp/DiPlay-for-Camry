@@ -10,4 +10,6 @@
     <string name="settings_camry_disabled">Adaptation off — connects as a standard head unit</string>
     <string name="settings_camry_detected">Auto-detection: Camry A-navigation head unit detected; adaptation enabled</string>
     <string name="settings_camry_not_detected">Auto-detection: not a Camry A-navigation head unit; adaptation disabled</string>
+    <string name="settings_camry_wait_for_boot_completed">Wait for system boot to complete before creating the hotspot</string>
+    <string name="settings_camry_wait_for_boot_completed_description">While the head unit is starting, wait until Android has finished booting before creating the hotspot to avoid Wi-Fi initialization conflicts. There is no extra wait when the system is already booted. It takes effect on the next connection.</string>
 </resources>

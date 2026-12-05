@@ -10,4 +10,6 @@
     <string name="settings_camry_disabled">未啟用適配，依普通車機連接</string>
     <string name="settings_camry_detected">自動辨識：目前車機為 Camry A 導航，適配已啟用</string>
     <string name="settings_camry_not_detected">自動辨識：目前車機不是 Camry A 導航，適配未啟用</string>
+    <string name="settings_camry_wait_for_boot_completed">等待系統開機完成後再建立熱點</string>
+    <string name="settings_camry_wait_for_boot_completed_description">車機開機期間先等系統開機完成，再建立熱點，減少 Wi-Fi 初始化衝突；系統已完成開機時不會額外等待。下次連接 CarPlay 時生效。</string>
 </resources>

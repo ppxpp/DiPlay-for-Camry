@@ -26,7 +26,8 @@ internal object ConnectionFailureGuidance {
             WirelessStartupFailure.HOTSPOT_CONFIGURATION -> return network(mode)
             WirelessStartupFailure.FIRST_TCP_TIMEOUT -> return iphoneWifi(mode)
             WirelessStartupFailure.AIRPLAY_SESSION_TIMEOUT,
-            WirelessStartupFailure.AIRPLAY_FIRST_FRAME_TIMEOUT -> return R.string.connection_help_general
+            WirelessStartupFailure.AIRPLAY_FIRST_FRAME_TIMEOUT,
+            WirelessStartupFailure.BOOT_COMPLETED_TIMEOUT -> return R.string.connection_help_general
             null -> Unit
         }
 
