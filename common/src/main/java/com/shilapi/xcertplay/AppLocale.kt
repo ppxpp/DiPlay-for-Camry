@@ -25,8 +25,8 @@ object AppLocale {
 
     const val ITALIAN = "it"
 
-    /** Selectable languages. Only Chinese resources ship; the values/ fallback stays English. */
-    val ALL = listOf(SYSTEM, SIMPLIFIED_CHINESE, TRADITIONAL_CHINESE)
+    /** Selectable languages. Only Simplified Chinese and English resources ship. */
+    val ALL = listOf(SIMPLIFIED_CHINESE, ENGLISH)
 
     private const val PREFS = "diplay"
     private const val KEY_LANGUAGE = "app_language"
@@ -36,26 +36,29 @@ object AppLocale {
     fun preference(context: Context): String {
         if (Build.VERSION.SDK_INT >= 33) {
             val locales = context.getSystemService(LocaleManager::class.java).applicationLocales
-            if (locales.isEmpty) return SYSTEM
-            val selected = locales[0]
-            if (selected.language != "zh") return selected.language
-            // An explicit BCP 47 script is more specific than the region's usual script.
-            return when (selected.script) {
-                "Hant" -> TRADITIONAL_CHINESE
-                "Hans" -> SIMPLIFIED_CHINESE
-                else -> if (selected.country in setOf("TW", "HK", "MO")) {
-                    TRADITIONAL_CHINESE
-                } else {
-                    SIMPLIFIED_CHINESE
-                }
-            }
+            // No explicit choice follows the system; only zh and en resources ship.
+            if (locales.isEmpty) return systemPreference()
+            return if (locales[0].language == "zh") SIMPLIFIED_CHINESE else ENGLISH
         }
         return context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .getString(KEY_LANGUAGE, SYSTEM)?.takeIf { it in ALL } ?: SYSTEM
+            .getString(KEY_LANGUAGE, null)
+            ?.let {
+                when (it) {
+                    ENGLISH -> ENGLISH
+                    SYSTEM -> systemPreference()
+                    else -> SIMPLIFIED_CHINESE
+                }
+            }
+            ?: systemPreference()
     }
 
+    /** The two shipped languages, chosen from the system locale. */
+    private fun systemPreference(): String =
+        if (androidx.core.os.ConfigurationCompat.getLocales(Resources.getSystem().configuration)[0]?.language == "zh")
+            SIMPLIFIED_CHINESE else ENGLISH
+
     fun save(context: Context, language: String) {
-        require(language in ALL)
+        require(language in ALL || language == SYSTEM)
         if (Build.VERSION.SDK_INT >= 33) {
             context.getSystemService(LocaleManager::class.java).applicationLocales =
                 locale(language)?.let { LocaleList(it) } ?: LocaleList.getEmptyLocaleList()
@@ -71,14 +74,26 @@ object AppLocale {
     fun wrap(context: Context): Context {
         if (Build.VERSION.SDK_INT >= 33) {
             val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            val manager = context.getSystemService(LocaleManager::class.java)
             if (!prefs.getBoolean(KEY_MIGRATED, false)) {
-                val manager = context.getSystemService(LocaleManager::class.java)
-                val previous = locale(prefs.getString(KEY_LANGUAGE, SYSTEM) ?: SYSTEM)
+                // Legacy system/unsupported choices follow the system; zh-TW maps to Simplified.
+                val legacy = prefs.getString(KEY_LANGUAGE, null)
+                val previous = when {
+                    legacy == ENGLISH -> Locale.ENGLISH
+                    legacy != null && legacy != SYSTEM -> Locale.SIMPLIFIED_CHINESE
+                    else -> locale(systemPreference())
+                }
                 // Never overwrite a language already chosen through Android Settings.
                 if (manager.applicationLocales.isEmpty && previous != null) {
                     manager.applicationLocales = LocaleList(previous)
                 }
                 prefs.edit().putBoolean(KEY_MIGRATED, true).remove(KEY_LANGUAGE).apply()
+            }
+            // A Chinese system with no explicit app override must render the Simplified resources;
+            // zh-TW/HK/MO would otherwise fall through to the English default.
+            if (manager.applicationLocales.isEmpty &&
+                androidx.core.os.ConfigurationCompat.getLocales(Resources.getSystem().configuration)[0]?.language == "zh") {
+                manager.applicationLocales = LocaleList(Locale.SIMPLIFIED_CHINESE)
             }
             return context
         }

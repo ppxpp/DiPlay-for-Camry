@@ -47,7 +47,7 @@ android {
 
     // Only the shipped Chinese UI is packaged; dependency translations are stripped too.
     androidResources {
-        localeFilters += listOf("en", "zh-rCN", "zh-rTW")
+        localeFilters += listOf("en", "zh-rCN")
     }
 
     // PQC attribute tables are never used (MFi needs ECDSA/ECDH only) and cost ~1.2 MB.
