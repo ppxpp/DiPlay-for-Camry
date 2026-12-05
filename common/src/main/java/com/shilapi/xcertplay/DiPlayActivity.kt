@@ -384,7 +384,7 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
         exportDiagnostics()
     }
 
-    private var languagePreferenceAtCreate = AppLocale.SYSTEM
+    private var languagePreferenceAtCreate: String? = null
 
     private var interfaceOverride: Configuration? = null
     private var interfaceSystemDensityDpi = 0
@@ -884,9 +884,16 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
         applyFullscreenMode()
         // Returning from another activity can bring the head unit's own density back.
         if (enforceInterfaceSize()) render()
-        if (Build.VERSION.SDK_INT < 33 && AppLocale.preference(this) != languagePreferenceAtCreate) {
-            recreate()
-            return
+        if (Build.VERSION.SDK_INT < 33) {
+            val language = AppLocale.preference(this)
+            val created = languagePreferenceAtCreate
+            // A host created without onCreate (tests, or an early resume) has no baseline yet.
+            if (created == null) languagePreferenceAtCreate = language
+            else if (language != created) {
+                languagePreferenceAtCreate = language
+                recreate()
+                return
+            }
         }
         handler.removeCallbacks(tick); handler.post(tick)
         // Back with the hotspot access now allowed: the start-up attempt that lacked it runs again.
