@@ -2337,16 +2337,15 @@ class CarPlayHostActivity : ComponentActivity() {
             feedback.style(DiPlayButtonKind.SECONDARY, buttonPalette, overlay = false)
         }
         paintWaitingScreen()
-        // The full notice and controls share one scroll range. A narrow screen or a large
-        // system font must not clip the notice or leave it covering the connection controls.
-        val preparationContent = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
+        // The free-use notice is an overlay: it must not move the icon, title or connection
+        // guidance, and it shares the panel's scroll range on short or large-font screens.
+        val preparationContent = FrameLayout(this).apply {
+            addView(panel, FrameLayout.LayoutParams(-1, -1))
             if (showLicenseNotice) {
-                addView(licenseNotice, LinearLayout.LayoutParams(-1, -2).apply {
+                addView(licenseNotice, FrameLayout.LayoutParams(-1, -2, Gravity.TOP or Gravity.START).apply {
                     if (vehicleDisplay) setMargins(dp(16), dp(28), dp(32), 0) else setMargins(dp(16), dp(12), dp(16), 0)
                 })
             }
-            addView(panel, LinearLayout.LayoutParams(-1, -2, 1f))
         }
         val preparationScroll = ScrollView(this).apply {
             isFillViewport = true
