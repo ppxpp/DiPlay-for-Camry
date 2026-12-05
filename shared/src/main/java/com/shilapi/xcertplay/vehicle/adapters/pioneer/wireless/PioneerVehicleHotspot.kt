@@ -85,6 +85,12 @@ class PioneerVehicleHotspot(context: Context, private var isCancelled: () -> Boo
     @Synchronized override fun validateReady() { check(!closed);current().validateReady() }
     @Synchronized override fun connectionDiagnosticSnapshot() = delegate?.connectionDiagnosticSnapshot() ?: "vehicle_ap=pending"
     @Synchronized override fun close() {
+        closeInternal(retainForAutomaticRetry = false)
+    }
+    @Synchronized fun closeForAutomaticRetry() {
+        closeInternal(retainForAutomaticRetry = true)
+    }
+    private fun closeInternal(retainForAutomaticRetry: Boolean) {
         if(closed) return
         closed=true
         val owned=delegate ?: return
@@ -92,7 +98,12 @@ class PioneerVehicleHotspot(context: Context, private var isCancelled: () -> Boo
         owned.bindCancellation { false }
         owned.bindTiming { _, _, _ -> }
         owned.bindPreparation {}
-        if(owned.retainable() && PioneerVehicleWireless.supported()) {
+        if (retainForAutomaticRetry && owned.retainable() && PioneerVehicleWireless.supported()) {
+            owned.bindLog { android.util.Log.i("PioneerHotspot",it) }
+            PioneerHotspotRetention.retainForRetry(app,owned)
+        } else if (PioneerHotspotRetention.retention(app) == 0) {
+            owned.closeAndRestoreSta()
+        } else if(owned.retainable() && PioneerVehicleWireless.supported()) {
             owned.bindLog { android.util.Log.i("PioneerHotspot",it) }
             PioneerHotspotRetention.retain(app,owned)
         } else owned.close()

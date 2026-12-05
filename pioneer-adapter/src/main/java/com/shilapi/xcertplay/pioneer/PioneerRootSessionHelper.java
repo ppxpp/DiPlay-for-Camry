@@ -62,8 +62,9 @@ public final class PioneerRootSessionHelper {
         ConcurrentHashMap<String, Task> requests = new ConcurrentHashMap<>();
         Set<LocalSocket> peers = ConcurrentHashMap.newKeySet();
         ThreadPoolExecutor input = lane("root-ipc-input", 2, 8), control = lane("root-ipc-control", 2, 8),
-            init = lane("root-ipc-permission", 2, 8), hotspot = lane("root-ipc-hotspot", 1, 4),
+            init = lane("root-ipc-permission", 2, 8), hotspot = lane("root-ipc-hotspot", 1, 1),
             applications = lane("root-ipc-apps", 1, 4), tools = lane("root-ipc-tools", 1, 4), callbacks = lane("root-ipc-callback", 1, 4), diagnostics = lane("root-ipc-diagnostic", 1, 2);
+        AtomicInteger hotspotSlots = new AtomicInteger();
         PioneerRootHudService hud = null;
         try {
             descriptor = new File(args[0]).getCanonicalFile();
@@ -151,6 +152,13 @@ public final class PioneerRootSessionHelper {
                                     case "HOTSPOT_INTENT": case "CANCEL": case "PING": case "HUD_START": case "HUD_LEASE": case "HUD_STATUS": case "HUD_RELEASE": executor = control; break;
                                     default: throw new IOException("ROOT_IPC_UNKNOWN_OPERATION");
                                 }
+                                boolean hotspotLane = operation.equals("HOTSPOT") || operation.equals("HOTSPOT_WARM");
+                                if (hotspotLane && !hotspotSlots.compareAndSet(0, 1)) {
+                                    requests.remove(id, task);
+                                    respond(peer, id, "result", false, null, "ROOT_IPC_HOTSPOT_BUSY", "NOT_STARTED");
+                                    peers.remove(peer); peer.close();
+                                    return;
+                                }
                                 executor.execute(() -> {
                                     task.begin(operation);
                                     currentTask.set(task);
@@ -194,6 +202,7 @@ public final class PioneerRootSessionHelper {
                                             PioneerRootIpc.failureCompletion(started, failure)); } catch (Exception ignoredWrite) { }
                                     }
                                     finally {
+                                        if (hotspotLane) hotspotSlots.set(0);
                                         task.finish(); expiry.cancel(false); currentTask.remove(); Thread.interrupted();
                                         peers.remove(peer); try { peer.close(); } catch (IOException ignoredClose) { }
                                     }
