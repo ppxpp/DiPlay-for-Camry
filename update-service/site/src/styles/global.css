@@ -1005,6 +1005,112 @@ ul.plain li::before {
   background: #cbd5e1;
 }
 
+
+/* ---------- announcement banner ---------- */
+
+html[data-announcement-dismissed] .announcement-banner {
+  display: none;
+}
+
+.announcement-banner {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  margin: 0 0 32px;
+  padding: 16px 20px;
+  border: 1px solid #ffe0a3;
+  border-radius: 16px;
+  background: #fff7e8;
+  box-shadow: 0 2px 8px rgba(180, 120, 30, 0.04);
+}
+
+.announcement-banner.is-closing {
+  height: 0 !important;
+  min-height: 0 !important;
+  opacity: 0;
+  padding-top: 0;
+  padding-bottom: 0;
+  margin-top: 0;
+  margin-bottom: 0;
+  border-top-width: 0;
+  border-bottom-width: 0;
+}
+
+.announcement-content {
+  flex: 1;
+  min-width: 0;
+  padding-right: 40px;
+}
+
+.announcement-title {
+  margin: 0 0 3px;
+  color: #493b25;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 22px;
+}
+
+.announcement-description {
+  margin: 0;
+  color: #806f55;
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 20px;
+}
+
+.announcement-close {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: #b8a78d;
+  cursor: pointer;
+  transition: background-color var(--ease), color var(--ease);
+}
+
+.announcement-close:hover {
+  background: #fff0ce;
+  color: #9a6b25;
+}
+
+.announcement-close svg {
+  width: 20px;
+  height: 20px;
+}
+
+@media (max-width: 767px) {
+  .announcement-banner {
+    margin: 0 0 24px;
+    padding: 14px;
+  }
+
+  .announcement-content {
+    padding-right: 32px;
+  }
+
+  .announcement-title {
+    font-size: 13px;
+    line-height: 20px;
+  }
+
+  .announcement-description {
+    font-size: 12px;
+    line-height: 19px;
+  }
+
+  .announcement-close {
+    top: 8px;
+    right: 8px;
+  }
+}
 /* ---------- footer ---------- */
 
 .site-footer {

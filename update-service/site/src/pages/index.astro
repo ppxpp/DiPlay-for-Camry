@@ -1,6 +1,7 @@
 ---
 import '../styles/global.css';
 import Analytics from '../components/Analytics.astro';
+import AnnouncementBanner from '../components/AnnouncementBanner.astro';
 import DocsLinks from '../components/DocsLinks.astro';
 import Hero from '../components/Hero.astro';
 import SiteFooter from '../components/SiteFooter.astro';
@@ -65,6 +66,8 @@ const structuredData = {
 
     <main class="shell">
       <Hero />
+
+      <AnnouncementBanner />
 
       <section id="features" class="features-section" aria-labelledby="features-title" tabindex="-1">
         <div class="section-head">
