@@ -50,12 +50,10 @@ object PioneerVehicleWireless {
         // connectProfile can change the connection state even during rollback.
         awaitOemConnection()
         val adapter=PioneerAdapter().apply { initialize() }
-        val selected=adapter.paired().singleOrNull {
-            PioneerBlueforceNative.sameAddress(it.address,checkNotNull(selectedAddress))
-        } ?: throw com.shilapi.xcertplay.network.WirelessStartupException(
-            com.shilapi.xcertplay.network.WirelessStartupFailure.BLUETOOTH_NOT_CONNECTED,
-            "蓝牙未连接，请连接后重试")
-        PioneerBluetoothLink.requireConnected(adapter,selected)
+        // Single readiness definition: Binder snapshot + vendor SDK must agree. Waits out the
+        // HFP-first/A2DP-later transition instead of failing with "Bluetooth not connected".
+        val selected=PioneerBluetoothReadiness.await(
+            adapter,checkNotNull(selectedAddress),cancelled::get,log)
         PioneerBlueforceNative.verifyRuntime()
         val baseline=PioneerCallbackRepair(context,cancelled,log).audit()
         val active=baseline.ports.filter { it.connected || it.lowerStatus!=0 }
@@ -98,9 +96,9 @@ object PioneerVehicleWireless {
             resolvedTarget!=null && PioneerBlueforceNative.sameAddress(it.address,resolvedTarget)
         }
         checkNotNull(device) { "Select an iPhone paired in the original vehicle Bluetooth settings" }
-        PioneerBluetoothLink.requireConnected(adapter,device)
-        val connection=PioneerSerialConnection(context,adapter,cancelled,log,device)
-        val lease=Connection(connection,requireLocalAddress(adapter),device.address,log)
+        val verified=PioneerBluetoothReadiness.await(adapter,device.address,cancelled::get,log)
+        val connection=PioneerSerialConnection(context,adapter,cancelled,log,verified)
+        val lease=Connection(connection,requireLocalAddress(adapter),verified.address,log)
         leases.claim(lease)
         try { lease.attach(connection.connect());lease }
         catch(failure: Throwable) {
