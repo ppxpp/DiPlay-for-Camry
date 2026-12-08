@@ -40,8 +40,8 @@ android {
         applicationId = "com.gtmc.app.fengyunyx.b819"
         minSdk = 23
         targetSdk = 37
-        versionCode = 6001 // 0.6.1 -> 000 006 001
-        versionName = "DiPlay凯美瑞A导航适配版_0.6.1"
+        versionCode = 6002 // 0.6.2 validation: no Bluetooth profile rollback
+        versionName = "DiPlay凯美瑞A导航适配版_0.6.2"
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
     }
 
