@@ -43,6 +43,9 @@ internal class PioneerSerialConnection(
             check(paired.any { it.handle == device.handle && it.address == device.address }) { "目标配对已变化" }
             original = binder.output(81, device.handle) ?: error("无法读取目标配置")
             peerProfiles=PioneerProfilePeers.read(binder,device.address)
+            // VALIDATION BUILD: old rollback journals are ignored and left untouched.
+            // The following recovery block is intentionally disabled.
+            /*
             if(journal.contains(device.address)) {
                 val saved=journal.getInt(device.address,-1)
                 when(PioneerProfileRecovery.decide(saved,checkNotNull(original),
@@ -66,6 +69,7 @@ internal class PioneerSerialConnection(
                 }
                 check(journal.edit().remove(device.address).remove(profileBootKey).remove("peers:"+device.address).commit())
             }
+            */
             if (original!! and 128 == 0) {
                 // Firmware removes overlapping profile bits on peers; verify disjointness
                 // before writing and preserve every peer configuration verbatim.
@@ -75,10 +79,10 @@ internal class PioneerSerialConnection(
                 check((binder.output(79, device.handle) ?: 0) and 128 != 0) { "目标不支持 0x80 配置位" }
                 temporary = original!! or 128
                 if (temporary != original) {
-                    // Record before the mutation: even a rejected IPC may have changed state.
-                    check(PioneerProfilePeers.save(journal.edit(),device.address,peerProfiles)
-                        .putInt(device.address,checkNotNull(original)).putString(profileBootKey,PioneerCallbackRepair.boot()).commit()) { "无法保存原配置，未执行变更" }
-                    changedProfile = true
+                    // VALIDATION BUILD: do not write a rollback journal, and do not restore later.
+                    // check(PioneerProfilePeers.save(journal.edit(),device.address,peerProfiles)
+                    //     .putInt(device.address,checkNotNull(original)).putString(profileBootKey,PioneerCallbackRepair.boot()).commit()) { "无法保存原配置，未执行变更" }
+                    // changedProfile = true
                     log("临时 connectProfile mask=$temporary；原配置=$original。此操作会触发连接状态机")
                     owned = true
                     PioneerProfilePeers.requireUnchanged(binder,device.address,peerProfiles)
@@ -136,7 +140,7 @@ internal class PioneerSerialConnection(
         }
     }
     @Synchronized fun closeBootstrap() {
-        if(bootstrapReleased) { restoreProfile();return }
+        if(bootstrapReleased) { return }
         stream?.close()
         val cleanupRepair=PioneerCallbackRepair(context,AtomicBoolean(false),log,cleanupAuthorized=adaptationAuthorized)
         released=!owned
@@ -161,28 +165,30 @@ internal class PioneerSerialConnection(
             check(serialJournal.edit().remove("phone").commit()) { "Cannot retire serial ownership" }
             bootstrapReleased=true
         } finally { PioneerBlueforceNative.close() }
-        // Wi-Fi no longer needs the serial profile. Do not leave it enabled throughout
-        // CarPlay: an ignition-off would bypass full-session close and retain the setting.
-        restoreProfile()
+        // VALIDATION BUILD: leave the serial profile enabled. The OEM Bluetooth
+        // music/phone paths have been observed to keep working, and restoring here is
+        // what leaves a stale rollback journal behind on an unclean shutdown.
+        // restoreProfile()
     }
-    private fun restoreProfile() {
-        if(!changedProfile)return
-        check(released) { "Pioneer release unconfirmed; profile rollback retained" }
-        val now=binder.output(81,device.handle)
-        if(now!=temporary && now!=original) throw com.shilapi.xcertplay.network.WirelessStartupException(
-            com.shilapi.xcertplay.network.WirelessStartupFailure.BLUETOOTH_CONFIGURATION_CONFLICT,
-            "车机蓝牙配置发生变化，已保留恢复记录；请检查原厂蓝牙设置后重试")
-        PioneerProfilePeers.requireUnchanged(binder,device.address,peerProfiles)
-        PioneerProfilePeers.requireCompatible(peerProfiles,checkNotNull(original))
-        if(now!=original) {
-            check(adapter.connectProfiles(device,checkNotNull(original)))
-            waitFor("Pioneer profile restore",10000,true) { binder.output(81,device.handle)==original && adapter.query("isConnecting")==false }
-        }
-        PioneerProfilePeers.requireUnchanged(binder,device.address,peerProfiles)
-        check(journal.edit().remove(device.address).remove(profileBootKey).remove("peers:"+device.address).commit())
-        changedProfile=false
-        log("Pioneer Bluetooth bootstrap profile restored; Wi-Fi session independent")
-    }
+    // VALIDATION BUILD: restoreProfile() disabled;
+    //     private fun restoreProfile() {
+    //         if(!changedProfile)return
+    //         check(released) { "Pioneer release unconfirmed; profile rollback retained" }
+    //         val now=binder.output(81,device.handle)
+    //         if(now!=temporary && now!=original) throw com.shilapi.xcertplay.network.WirelessStartupException(
+    //             com.shilapi.xcertplay.network.WirelessStartupFailure.BLUETOOTH_CONFIGURATION_CONFLICT,
+    //             "车机蓝牙配置发生变化，已保留恢复记录；请检查原厂蓝牙设置后重试")
+    //         PioneerProfilePeers.requireUnchanged(binder,device.address,peerProfiles)
+    //         PioneerProfilePeers.requireCompatible(peerProfiles,checkNotNull(original))
+    //         if(now!=original) {
+    //             check(adapter.connectProfiles(device,checkNotNull(original)))
+    //             waitFor("Pioneer profile restore",10000,true) { binder.output(81,device.handle)==original && adapter.query("isConnecting")==false }
+    //         }
+    //         PioneerProfilePeers.requireUnchanged(binder,device.address,peerProfiles)
+    //         check(journal.edit().remove(device.address).remove(profileBootKey).remove("peers:"+device.address).commit())
+    //         changedProfile=false
+    //         log("Pioneer Bluetooth bootstrap profile restored; Wi-Fi session independent")
+    //     }
     @Synchronized override fun close() {
         if(closed)return
         try {

@@ -25,8 +25,9 @@ object PioneerVehicleWireless {
         com.shilapi.xcertplay.media.PioneerNativeOpusEncoder.configure(context)
         PioneerBlueforceNative.verifyRuntime()
         synchronized(lock) { leases.prepare { it.close() } }
-        val recovery=PioneerBootProfileRecovery(context,cancelled,log)
-        val reconnect=PioneerAudioReconnect(context,cancelled,log)
+        // VALIDATION BUILD: profile recovery is intentionally disabled.
+        // val recovery=PioneerBootProfileRecovery(context,cancelled,log)
+        // val reconnect=PioneerAudioReconnect(context,cancelled,log)
         // Register before querying, and remain passive until the OEM has connected
         // the selected phone. Broadcasts only wake the read-only snapshot query.
         val snapshot=PioneerBluetoothSnapshot(log)
@@ -43,10 +44,11 @@ object PioneerVehicleWireless {
         awaitOemConnection()
         // A journal is not permission to interfere with boot auto-connect. Restore
         // only after ordinary HFP/A2DP is present; retain it on any recovery failure.
-        if(!reconnect.recoverIfNeeded(snapshot) || !recovery.recoverIfNeeded(snapshot))
-            throw com.shilapi.xcertplay.network.WirelessStartupException(
-                com.shilapi.xcertplay.network.WirelessStartupFailure.BLUETOOTH_NOT_CONNECTED,
-                "蓝牙连接已变化，请连接后重试")
+        // VALIDATION BUILD: do not replay or validate any old rollback journal.
+        // if(!reconnect.recoverIfNeeded(snapshot) || !recovery.recoverIfNeeded(snapshot))
+        //     throw com.shilapi.xcertplay.network.WirelessStartupException(
+        //         com.shilapi.xcertplay.network.WirelessStartupFailure.BLUETOOTH_NOT_CONNECTED,
+        //         "蓝牙连接已变化，请连接后重试")
         // connectProfile can change the connection state even during rollback.
         awaitOemConnection()
         val adapter=PioneerAdapter().apply { initialize() }
