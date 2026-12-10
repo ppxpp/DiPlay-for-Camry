@@ -11,15 +11,23 @@ internal object PioneerHotspotConfiguration {
     private const val PREFERENCES = "pioneer-hotspot-credentials"
     internal data class Credentials(val ssid: String, val passphrase: String)
     private const val ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+    private const val SSID_PREFIX = "Camry-"
+    private const val LEGACY_SSID_PREFIX = "Camery-"
+
+    internal fun needsSsidMigration(ssid: String?): Boolean = ssid?.startsWith(LEGACY_SSID_PREFIX) == true
+
+    internal fun correctedSsid(ssid: String): String =
+        if (needsSsidMigration(ssid)) SSID_PREFIX + ssid.removePrefix(LEGACY_SSID_PREFIX) else ssid
 
     fun configuredSsid(context: Context, wifi: WifiManager): String? {
         val live = runCatching {
             wifi.javaClass.getMethod("getWifiApConfiguration").invoke(wifi) as? WifiConfiguration
         }.getOrNull()
-        if (valid(live)) return live?.SSID
+        if (valid(live)) return correctedSsid(checkNotNull(live).SSID)
         val preferences = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
         val saved = preferences.getString("ssid", "").orEmpty()
         return saved.takeIf { valid(it, preferences.getString("passphrase", "").orEmpty()) }
+            ?.let(::correctedSsid)
     }
 
     @Synchronized
@@ -57,22 +65,32 @@ internal object PioneerHotspotConfiguration {
     ): WifiConfiguration {
         val current = read()
         if (valid(current)) {
-            // Respect valid changes made in the car settings and synchronize the backup.
-            save(Credentials(checkNotNull(current).SSID, current.preSharedKey))
-            return current
+            val configured = checkNotNull(current)
+            val ssid = correctedSsid(configured.SSID)
+            if (ssid == configured.SSID) {
+                // Respect valid changes made in the car settings and synchronize the backup.
+                save(Credentials(ssid, configured.preSharedKey))
+                return configured
+            }
+            // A legacy name must be rewritten in the persisted AP configuration. The caller
+            // stops a running AP first because the firmware only reloads the name on restart.
+            check(state() == 11) { "Stop the vehicle hotspot before correcting its name" }
+            val corrected = configuration(ssid, configured.preSharedKey)
+            save(Credentials(ssid, configured.preSharedKey))
+            check(write(corrected)) { "Vehicle hotspot configuration was rejected" }
+            val saved = read()
+            check(saved != null && valid(saved) && saved.SSID == corrected.SSID &&
+                saved.preSharedKey == corrected.preSharedKey) {
+                "Vehicle hotspot configuration could not be confirmed"
+            }
+            return checkNotNull(saved)
         }
         check(state() == 11) { "Stop the vehicle hotspot before initializing its configuration" }
         val credentials = loadSaved()?.takeIf { valid(it.ssid, it.passphrase) }
-            ?: Credentials("Camery-" + token(4), token(16))
+            ?.let { Credentials(correctedSsid(it.ssid), it.passphrase) }
+            ?: Credentials(SSID_PREFIX + token(4), token(16))
         save(credentials)
-        val created = WifiConfiguration().apply {
-            SSID = credentials.ssid
-            preSharedKey = credentials.passphrase
-            allowedKeyManagement.set(WifiConfiguration.KeyMgmt.WPA2_PSK)
-            allowedProtocols.set(WifiConfiguration.Protocol.RSN)
-            allowedPairwiseCiphers.set(WifiConfiguration.PairwiseCipher.CCMP)
-            allowedGroupCiphers.set(WifiConfiguration.GroupCipher.CCMP)
-        }
+        val created = configuration(credentials.ssid, credentials.passphrase)
         check(write(created)) { "Vehicle hotspot configuration was rejected" }
         val saved = read()
         check(saved != null && valid(saved) && saved.SSID == created.SSID && saved.preSharedKey == created.preSharedKey) {
@@ -90,6 +108,15 @@ internal object PioneerHotspotConfiguration {
     private fun valid(ssid: String, password: String): Boolean =
         ssid.isNotBlank() && '\u0000' !in ssid && ssid.toByteArray(Charsets.UTF_8).size <= 32 &&
             password.length in 8..63 && password.all { it.code in 32..126 }
+
+    private fun configuration(ssid: String, passphrase: String) = WifiConfiguration().apply {
+        SSID = ssid
+        preSharedKey = passphrase
+        allowedKeyManagement.set(WifiConfiguration.KeyMgmt.WPA2_PSK)
+        allowedProtocols.set(WifiConfiguration.Protocol.RSN)
+        allowedPairwiseCiphers.set(WifiConfiguration.PairwiseCipher.CCMP)
+        allowedGroupCiphers.set(WifiConfiguration.GroupCipher.CCMP)
+    }
 
     private fun token(length: Int) = buildString {
         repeat(length) { append(ALPHABET[random.nextInt(ALPHABET.length)]) }

@@ -115,6 +115,12 @@ internal class OwnedPioneerHotspot(private val context: Context, @Volatile priva
                 initial = apState()
             }
             check(initial==11 || initial==13) { "Vehicle hotspot is changing state; retry after it settles" }
+            if (initial == 13 && PioneerHotspotConfiguration.needsSsidMigration(apConfiguration().SSID)) {
+                log("Vehicle AP uses the retired Camery- name; restarting to persist Camry-")
+                commands.run(HotspotProbeAction.STOP)
+                initial = apState()
+                check(initial == 11) { "Vehicle hotspot did not stop for SSID correction" }
+            }
             val config=PioneerHotspotConfiguration.ensure(context, wifi)
             // SoftApManager on this verified firmware ignores allowedKeyManagement and always
             // configures WPA-PSK + proto WPA2 + CCMP. Verify the running supplicant instead.
