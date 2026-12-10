@@ -23,7 +23,7 @@ export const site = {
   docs: {
     index: 'https://my.feishu.cn/wiki/BSLLwqDh0iD1l8kuVd7cRzitnpg',
     install: 'https://my.feishu.cn/wiki/DrNzwzq6miBWFUk6t1gcYSVwn3g',
-    features: '',
+    changelog: 'https://my.feishu.cn/wiki/X7EIwlNS8iGKwqkOJ76c73dTn2g',
     knownIssues: ''
   },
   // 待填：反馈渠道（群、邮箱或 issue 页面）
