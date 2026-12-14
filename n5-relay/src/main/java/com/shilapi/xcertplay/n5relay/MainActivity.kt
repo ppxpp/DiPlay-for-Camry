@@ -24,7 +24,7 @@ class MainActivity : Activity() {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 110)
         }
         root.addView(label("车机热点 SSID"))
-        val ssid = input(prefs.getString("ssid", "Camery-a6EZ") ?: "Camery-a6EZ")
+        val ssid = input(prefs.getString("ssid", "Camry-a6EZ") ?: "Camry-a6EZ")
         root.addView(ssid)
         root.addView(label("车机热点密码"))
         val pass = input(prefs.getString("pass", "") ?: "")

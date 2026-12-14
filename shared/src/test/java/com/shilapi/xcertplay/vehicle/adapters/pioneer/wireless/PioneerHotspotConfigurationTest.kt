@@ -15,7 +15,7 @@ class PioneerHotspotConfigurationTest {
         var writes = 0
         val write: (WifiConfiguration) -> Boolean = { stored = it; writes++; true }
         val first = PioneerHotspotConfiguration.ensure({ stored }, { 11 }, write)
-        assertTrue(first.SSID.matches(Regex("Camery-[A-Za-z0-9]{4}")))
+        assertTrue(first.SSID.matches(Regex("Camry-[A-Za-z0-9]{4}")))
         assertTrue(first.preSharedKey.matches(Regex("[A-Za-z0-9]{16}")))
         assertTrue(first.allowedKeyManagement.get(WifiConfiguration.KeyMgmt.WPA2_PSK))
         assertSame(first, PioneerHotspotConfiguration.ensure({ stored }, { 13 }, write))
@@ -31,7 +31,7 @@ class PioneerHotspotConfigurationTest {
     @Test fun incompleteConfigurationIsInitializedWhileStopped() {
         var stored: WifiConfiguration? = WifiConfiguration().apply { SSID = ""; preSharedKey = "short" }
         val result = PioneerHotspotConfiguration.ensure({ stored }, { 11 }, { stored = it; true })
-        assertTrue(result.SSID.startsWith("Camery-"))
+        assertTrue(result.SSID.startsWith("Camry-"))
     }
 
     @Test fun runningOrTransitioningApIsNeverReconfigured() {
@@ -62,10 +62,12 @@ class PioneerHotspotConfigurationTest {
         val backup = PioneerHotspotConfiguration.Credentials("Camery-saved", "saved-password-123")
         for (initial in listOf(null, WifiConfiguration().apply { SSID = "Other name"; preSharedKey = "" })) {
             var stored = initial
+            var saved: PioneerHotspotConfiguration.Credentials? = null
             val result = PioneerHotspotConfiguration.ensure({ stored }, { 11 }, { stored = it; true },
-                loadSaved = { backup })
-            assertEquals(backup.ssid, result.SSID)
+                loadSaved = { backup }, save = { saved = it })
+            assertEquals("Camry-saved", result.SSID)
             assertEquals(backup.passphrase, result.preSharedKey)
+            assertEquals(PioneerHotspotConfiguration.Credentials("Camry-saved", "saved-password-123"), saved)
         }
     }
 
@@ -116,8 +118,37 @@ class PioneerHotspotConfigurationTest {
             assertEquals(it.preSharedKey, backup.passphrase)
             stored = it; true
         }, { backup }, { backup = it })
-        assertTrue(created.SSID.startsWith("Camery-"))
+        assertTrue(created.SSID.startsWith("Camry-"))
         assertEquals(16, backup.passphrase.length)
+    }
+
+    @Test fun legacySystemNameIsCorrectedWhileStopped() {
+        var stored: WifiConfiguration? = WifiConfiguration().apply {
+            SSID = "Camery-a6EZ"
+            preSharedKey = "saved-password-123"
+        }
+        var backup: PioneerHotspotConfiguration.Credentials? = null
+        var writes = 0
+        val result = PioneerHotspotConfiguration.ensure({ stored }, { 11 }, {
+            writes++
+            assertEquals("Camry-a6EZ", it.SSID)
+            assertEquals("saved-password-123", it.preSharedKey)
+            stored = it
+            true
+        }, { backup }, { backup = it })
+        assertEquals("Camry-a6EZ", result.SSID)
+        assertEquals("saved-password-123", result.preSharedKey)
+        assertEquals(1, writes)
+        assertEquals(PioneerHotspotConfiguration.Credentials("Camry-a6EZ", "saved-password-123"), backup)
+    }
+
+    @Test fun legacySystemNameIsNotRewrittenWhileApIsRunning() {
+        val current = WifiConfiguration().apply { SSID = "Camery-a6EZ"; preSharedKey = "saved-password-123" }
+        for (state in listOf(10, 12, 13, 14)) {
+            assertThrows(IllegalStateException::class.java) {
+                PioneerHotspotConfiguration.ensure({ current }, { state }, { error("Must not write while AP is running") })
+            }
+        }
     }
 
     @Test fun backupFailurePreventsUnrecoverableSystemChange() {
