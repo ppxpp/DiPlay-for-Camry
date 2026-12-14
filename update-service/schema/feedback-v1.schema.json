@@ -69,6 +69,7 @@
         "createdAt": { "type": "integer", "minimum": 0 },
         "category": { "$ref": "#/$defs/category" },
         "description": { "type": "string", "maxLength": 2000 },
+        "clientId": { "type": "string", "pattern": "^[A-Za-z0-9_-]{10}$" },
         "entry": { "$ref": "#/$defs/entry" },
         "failureStage": { "type": "string", "maxLength": 200 },
         "app": { "$ref": "#/$defs/app" },
@@ -76,7 +77,13 @@
         "session": { "$ref": "#/$defs/session" },
         "bundleBytes": { "type": "integer", "minimum": 1, "maximum": 5242880 },
         "bundleSha256": { "$ref": "#/$defs/sha256" }
-      }
+      },
+      "allOf": [
+        {
+          "if": { "required": ["clientId"] },
+          "then": { "properties": { "description": { "minLength": 1, "pattern": "\\S" } } }
+        }
+      ]
     },
     "feedbackFile": {
       "title": "feedback.json inside bundle.zip",
@@ -87,6 +94,7 @@
         "id": { "$ref": "#/$defs/feedbackId" },
         "category": { "$ref": "#/$defs/category" },
         "description": { "type": "string", "maxLength": 2000 },
+        "clientId": { "type": "string", "pattern": "^[A-Za-z0-9_-]{10}$" },
         "entry": { "$ref": "#/$defs/entry" },
         "app": { "$ref": "#/$defs/app" },
         "device": { "$ref": "#/$defs/device" },
@@ -108,6 +116,7 @@
         "receivedAt": { "type": "integer", "minimum": 0 },
         "category": { "$ref": "#/$defs/category" },
         "description": { "type": "string", "maxLength": 2000 },
+        "clientId": { "type": "string", "pattern": "^[A-Za-z0-9_-]{10}$" },
         "entry": { "$ref": "#/$defs/entry" },
         "failureStage": { "type": "string", "maxLength": 200 },
         "app": { "$ref": "#/$defs/app" },

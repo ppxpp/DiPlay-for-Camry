@@ -32,6 +32,7 @@ import com.shilapi.xcertplay.SettingButton
 import com.shilapi.xcertplay.appDialogBuilder
 import com.shilapi.xcertplay.host.R
 import com.shilapi.xcertplay.resolveAppNightNow
+import com.shilapi.xcertplay.update.StableClientId
 import com.shilapi.xcertplay.update.UpdateChannelStore
 import java.io.File
 import java.util.UUID
@@ -102,6 +103,7 @@ class FeedbackActivity : ComponentActivity(), AppAppearanceOwner {
                 .trim()
                 .take(MAX_DESCRIPTION_CHARS)
             updateDescriptionButton()
+            updateSendEnabled()
         }
     }
 
@@ -109,7 +111,8 @@ class FeedbackActivity : ComponentActivity(), AppAppearanceOwner {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        category = FeedbackCategory.fromWire(intent.getStringExtra(EXTRA_CATEGORY))
+        category = FeedbackCategory.fromWire(savedInstanceState?.getString(EXTRA_CATEGORY) ?: intent.getStringExtra(EXTRA_CATEGORY))
+        descriptionText = savedInstanceState?.getString(FeedbackDescriptionActivity.EXTRA_TEXT).orEmpty()
         failureStage = intent.getStringExtra(EXTRA_FAILURE_STAGE)
         entry = FeedbackEntry.fromWire(intent.getStringExtra(EXTRA_ENTRY))
         palette = DiPlayPalette.of(currentAppNight)
@@ -122,6 +125,12 @@ class FeedbackActivity : ComponentActivity(), AppAppearanceOwner {
         window.decorView.requestFocus()
         refreshUploadInfo()
         updateSendEnabled()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString(EXTRA_CATEGORY, category?.wireName)
+        outState.putString(FeedbackDescriptionActivity.EXTRA_TEXT, descriptionText)
     }
 
     override fun onResume() {
@@ -213,9 +222,7 @@ class FeedbackActivity : ComponentActivity(), AppAppearanceOwner {
             isSingleLine = true
             ellipsize = android.text.TextUtils.TruncateAt.END
             style(DiPlayButtonKind.SECONDARY, palette, overlay = false)
-            setOnClickListener {
-                descriptionLauncher.launch(FeedbackDescriptionActivity.intent(this@FeedbackActivity, descriptionText))
-            }
+            setOnClickListener { editDescription() }
         }
         val descriptionView = descriptionButton!!
         form.addView(descriptionView, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(52)).apply { topMargin = dp(8) })
@@ -320,7 +327,7 @@ class FeedbackActivity : ComponentActivity(), AppAppearanceOwner {
     private fun descriptionButtonText(): String {
         val preview = descriptionText.replace('\n', ' ').trim()
         return if (preview.isEmpty()) {
-            getString(R.string.feedback_description_optional)
+            getString(R.string.feedback_description_required_action)
         } else {
             getString(R.string.feedback_description_value, preview.take(48))
         }
@@ -328,6 +335,10 @@ class FeedbackActivity : ComponentActivity(), AppAppearanceOwner {
 
     private fun updateDescriptionButton() {
         descriptionButton?.text = descriptionButtonText()
+    }
+
+    private fun editDescription() {
+        descriptionLauncher.launch(FeedbackDescriptionActivity.intent(this, descriptionText))
     }
 
     private fun chooseCategory() {
@@ -380,7 +391,7 @@ class FeedbackActivity : ComponentActivity(), AppAppearanceOwner {
     private fun updateSendEnabled() {
         sendButton?.apply {
             isEnabled = !submitting
-            alpha = if (category != null) 1f else 0.55f
+            alpha = if (category != null && descriptionText.isNotBlank()) 1f else 0.55f
         }
     }
 
@@ -391,12 +402,18 @@ class FeedbackActivity : ComponentActivity(), AppAppearanceOwner {
             toast(getString(R.string.feedback_category_required))
             return
         }
+        val description = descriptionText.trim()
+        if (description.isEmpty()) {
+            toast(getString(R.string.feedback_description_required))
+            editDescription()
+            return
+        }
         submitting = true
         val id = UUID.randomUUID().toString().replace("-", "")
-        val meta = buildMeta(id, selected)
         showBusy()
         Thread({
             val result = runCatching {
+                val meta = buildMeta(id, selected, description)
                 val directory = File(cacheDir, "feedback-build").apply { mkdirs() }
                 val output = File.createTempFile("diplay-feedback-", ".zip", directory)
                 try {
@@ -428,12 +445,14 @@ class FeedbackActivity : ComponentActivity(), AppAppearanceOwner {
         }, "diplay-feedback-build").start()
     }
 
-    private fun buildMeta(id: String, selected: FeedbackCategory): FeedbackMeta {
+    private fun buildMeta(id: String, selected: FeedbackCategory, description: String): FeedbackMeta {
+        val clientId = checkNotNull(StableClientId.get(this)) { "Feedback client ID unavailable" }
         val packageInfo = runCatching { packageManager.getPackageInfo(packageName, 0) }.getOrNull()
         return FeedbackMeta(
             id = id,
             category = selected,
-            description = descriptionText.take(MAX_DESCRIPTION_CHARS),
+            description = description,
+            clientId = clientId,
             entry = entry,
             createdAt = System.currentTimeMillis(),
             failureStage = failureStage?.take(200),

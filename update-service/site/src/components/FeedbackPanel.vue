@@ -25,6 +25,7 @@ interface FeedbackIndex {
   receivedAt: number;
   category?: string;
   description?: string;
+  clientId?: string;
   app?: FeedbackApp;
   device?: FeedbackDevice;
   session?: FeedbackSession;
@@ -104,6 +105,7 @@ const filtered = computed(() => {
     const haystack = [
       item.description ?? '',
       item.id,
+      item.clientId ?? '',
       versionLabel(item),
       deviceLabel(item),
     ]
@@ -300,7 +302,7 @@ onMounted(() => {
           <input
             v-model="keyword"
             type="search"
-            placeholder="搜索描述、设备型号或反馈编号"
+            placeholder="搜索描述、客户端 ID、设备型号或反馈编号"
           />
         </label>
       </div>
@@ -396,6 +398,7 @@ onMounted(() => {
               <th scope="col">DiPlay 版本</th>
               <th scope="col">设备型号</th>
               <th scope="col">包大小</th>
+              <th scope="col">客户端 ID</th>
               <th scope="col">问题描述</th>
               <th scope="col">操作</th>
             </tr>
@@ -409,6 +412,7 @@ onMounted(() => {
               <td class="feedback-nowrap">{{ versionLabel(item) }}</td>
               <td>{{ deviceLabel(item) }}</td>
               <td class="feedback-nowrap">{{ formatBytes(item.bundleBytes) }}</td>
+              <td class="feedback-nowrap feedback-mono">{{ item.clientId || '旧版本未提供' }}</td>
               <td class="feedback-description">{{ excerpt(item.description) }}</td>
               <td>
                 <div class="feedback-row-actions">
@@ -497,6 +501,10 @@ onMounted(() => {
               <div>
                 <dt>DiPlay 版本</dt>
                 <dd>{{ versionLabel(detail) }}</dd>
+              </div>
+              <div>
+                <dt>客户端 ID</dt>
+                <dd class="feedback-mono">{{ detail.clientId || '旧版本未提供' }}</dd>
               </div>
               <div>
                 <dt>versionCode</dt>

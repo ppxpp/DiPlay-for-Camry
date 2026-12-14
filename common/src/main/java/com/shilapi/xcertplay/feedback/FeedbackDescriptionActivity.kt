@@ -38,7 +38,8 @@ class FeedbackDescriptionActivity : ComponentActivity(), AppAppearanceOwner {
         window.statusBarColor = palette.background
         window.navigationBarColor = palette.background
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE or WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
-        setContentView(buildContent())
+        val draft = savedInstanceState?.getString(EXTRA_TEXT) ?: intent.getStringExtra(EXTRA_TEXT)
+        setContentView(buildContent(draft.orEmpty().take(MAX_DESCRIPTION_CHARS)))
         DiPlayHeaderChrome.applySystemBars(this, palette)
         window.decorView.postDelayed({
             input?.requestFocus()
@@ -49,7 +50,12 @@ class FeedbackDescriptionActivity : ComponentActivity(), AppAppearanceOwner {
         }, 250)
     }
 
-    private fun buildContent(): View {
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString(EXTRA_TEXT, input?.text?.toString())
+    }
+
+    private fun buildContent(initial: String): View {
         val baseLeft = dp(16)
         val baseTop = dp(8)
         val baseRight = dp(16)
@@ -91,7 +97,6 @@ class FeedbackDescriptionActivity : ComponentActivity(), AppAppearanceOwner {
         )
         root.addView(topBar)
 
-        val initial = intent.getStringExtra(EXTRA_TEXT).orEmpty().take(MAX_DESCRIPTION_CHARS)
         input = EditText(this).apply {
             hint = getString(R.string.feedback_description_hint)
             setHintTextColor(palette.secondaryText)
@@ -152,10 +157,14 @@ class FeedbackDescriptionActivity : ComponentActivity(), AppAppearanceOwner {
     }
 
     private fun finishWithText() {
-        setResult(
-            RESULT_OK,
-            Intent().putExtra(EXTRA_TEXT, input?.text?.toString().orEmpty().take(MAX_DESCRIPTION_CHARS)),
-        )
+        val editor = input ?: return
+        val description = editor.text.toString().trim()
+        if (description.isEmpty()) {
+            editor.error = getString(R.string.feedback_description_required)
+            editor.requestFocus()
+            return
+        }
+        setResult(RESULT_OK, Intent().putExtra(EXTRA_TEXT, description))
         finish()
     }
 

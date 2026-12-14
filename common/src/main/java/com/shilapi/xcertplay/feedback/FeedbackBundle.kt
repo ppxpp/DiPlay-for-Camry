@@ -5,6 +5,7 @@ import com.shilapi.xcertplay.DiagnosticArchive
 import com.shilapi.xcertplay.DiagnosticEvidence
 import com.shilapi.xcertplay.DiPlayPreferences
 import com.shilapi.xcertplay.pioneer.PioneerDiagnosticReader
+import org.json.JSONObject
 import java.io.File
 import java.io.OutputStream
 import java.security.MessageDigest
@@ -26,14 +27,17 @@ internal object FeedbackBundle {
         output.delete()
         val sensitive = sensitiveLiterals(app)
         val report = FeedbackReport.build(app, meta).take(REPORT_LIMIT)
-        val feedbackJson = meta.copy(bundleBytes = 0, bundleSha256 = "").toJson().toString(2)
+        val redactedMeta = meta.copy(bundleBytes = 0, bundleSha256 = "", clientId = null).toJson()
+        val feedbackJson = JSONObject(scrub(redactedMeta.toString(), sensitive)).apply {
+            meta.clientId?.let { put("clientId", it) }
+        }.toString(2)
 
         DiagnosticArchive(
             output,
             textLimit = ENTRY_LIMIT,
             totalLimit = ARCHIVE_CONTENT_LIMIT,
         ).use { archive ->
-            archive.raw("feedback.json", scrub(feedbackJson, sensitive).toByteArray(Charsets.UTF_8))
+            archive.raw("feedback.json", feedbackJson.toByteArray(Charsets.UTF_8))
             archive.raw("README.txt", README.toByteArray(Charsets.UTF_8))
             archive.text("report.txt") { report }
             // Same evidence set as the QR export: app logs first, then HUD, then system text.
@@ -85,7 +89,7 @@ internal object FeedbackBundle {
         override fun write(bytes: ByteArray, offset: Int, length: Int) = Unit
     }
 
-    private const val README = """DiPlay anonymous feedback bundle
+    private const val README = """DiPlay feedback bundle
 
 This archive contains a redacted diagnostic summary, bounded DiPlay session logs, and a crash
 record when one exists, plus bounded HUD settings, state and recent metadata, and read-only
@@ -96,7 +100,8 @@ It does not intentionally include pairing keys, hotspot passwords,
 protocol payloads, system code, installed-package inventories, phone names, Bluetooth addresses,
 SSIDs or IP addresses.
 
-The description in feedback.json is written by the person sending the feedback. Log entries are
+The description in feedback.json is written by the person sending the feedback. The same file
+includes the client ID for this DiPlay installation. Log entries are
 redacted before they are added to the archive. The matching that replaces the phone name and
 address runs before the archive writer.
 

@@ -57,10 +57,12 @@ internal data class FeedbackMeta(
     val sessionState: String = "unknown",
     val bundleBytes: Long = 0,
     val bundleSha256: String = "",
+    val clientId: String? = null,
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("schemaVersion", 1)
         put("id", id)
+        clientId?.let { put("clientId", it) }
         put("createdAt", createdAt)
         put("category", category.wireName)
         put("description", description)
@@ -112,6 +114,7 @@ internal data class FeedbackMeta(
                 sessionState = session.optString("state", "unknown").take(32),
                 bundleBytes = json.optLong("bundleBytes"),
                 bundleSha256 = json.optString("bundleSha256").take(128),
+                clientId = (json.opt("clientId") as? String)?.takeIf { it.isNotBlank() },
             )
         }
     }

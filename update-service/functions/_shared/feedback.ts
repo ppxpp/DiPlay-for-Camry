@@ -47,6 +47,7 @@ export interface FeedbackMeta {
   createdAt: number;
   category: FeedbackCategory;
   description: string;
+  clientId?: string;
   entry: FeedbackEntry;
   failureStage?: string;
   app: FeedbackAppInfo;
@@ -62,6 +63,7 @@ export interface FeedbackIndex {
   receivedAt: number;
   category: FeedbackCategory;
   description: string;
+  clientId?: string;
   entry: FeedbackEntry;
   failureStage?: string;
   app: FeedbackAppInfo;
@@ -84,6 +86,7 @@ export interface FeedbackPointer {
 
 const FEEDBACK_ID = /^[0-9a-f]{32}$/;
 const SHA256_HEX = /^[0-9a-f]{64}$/;
+const CLIENT_ID = /^[A-Za-z0-9_-]{10}$/;
 // 13 digits is enough for any millisecond timestamp; subtracting from the
 // maximum makes lexicographically ascending keys list newest first.
 const DESCENDING_BASE = 9_999_999_999_999;
@@ -176,6 +179,9 @@ export function parseMeta(value: unknown): FeedbackMeta | null {
   if (!FEEDBACK_CATEGORIES.includes(input.category as FeedbackCategory)) return null;
   const description = text(input.description, MAX_DESCRIPTION_CHARS);
   if (description === null) return null;
+  const clientId = input.clientId === undefined ? undefined : input.clientId;
+  if (clientId !== undefined && (typeof clientId !== "string" || !CLIENT_ID.test(clientId))) return null;
+  if (clientId !== undefined && !description.trim()) return null;
   if (!FEEDBACK_ENTRIES.includes(input.entry as FeedbackEntry)) return null;
   const failureStage = input.failureStage === undefined ? undefined : text(input.failureStage, 200);
   if (failureStage === null) return null;
@@ -194,6 +200,7 @@ export function parseMeta(value: unknown): FeedbackMeta | null {
     createdAt,
     category: input.category as FeedbackCategory,
     description,
+    ...(clientId === undefined ? {} : { clientId }),
     entry: input.entry as FeedbackEntry,
     ...(failureStage === undefined ? {} : { failureStage }),
     app,
@@ -248,6 +255,7 @@ export function isFeedbackIndex(value: unknown): value is FeedbackIndex {
   if (integer(input.receivedAt) === null) return false;
   if (!FEEDBACK_CATEGORIES.includes(input.category as FeedbackCategory)) return false;
   if (typeof input.description !== "string") return false;
+  if (input.clientId !== undefined && (typeof input.clientId !== "string" || !CLIENT_ID.test(input.clientId))) return false;
   if (typeof input.bundleKey !== "string" || !input.bundleKey.endsWith(`/objects/${input.id}/bundle.zip`)) return false;
   if (typeof input.bundleSha256 !== "string" || !SHA256_HEX.test(input.bundleSha256)) return false;
   if (typeof input.reportPreview !== "string") return false;
@@ -366,6 +374,7 @@ export function parseBundle(bytes: Uint8Array): BundleParseResult {
 export function bundleMatchesMeta(feedbackJson: Record<string, unknown>, meta: FeedbackMeta): boolean {
   if (feedbackJson.id !== meta.id) return false;
   if (feedbackJson.category !== meta.category) return false;
+  if (feedbackJson.clientId !== meta.clientId) return false;
   if (feedbackJson.schemaVersion !== undefined && feedbackJson.schemaVersion !== FEEDBACK_SCHEMA_VERSION) return false;
   if (feedbackJson.app !== undefined) {
     if (!feedbackJson.app || typeof feedbackJson.app !== "object") return false;

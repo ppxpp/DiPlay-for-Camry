@@ -43,6 +43,7 @@ class FeedbackUploaderTest {
         assertTrue(body.contains("name=\"bundle\""))
         assertTrue(body.contains("filename=\"diplay-feedback-${meta().id}.zip\""))
         assertTrue(body.contains("connection failed"))
+        assertTrue(body.contains("\"clientId\":\"${meta().clientId}\""))
     }
 
     @Test
@@ -118,5 +119,6 @@ class FeedbackUploaderTest {
         appVersionName = "0.4.0-test",
         appVersionCode = 4000,
         updateChannel = "beta",
+        clientId = "test_ID-12",
     )
 }

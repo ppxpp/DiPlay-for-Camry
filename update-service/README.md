@@ -6,7 +6,7 @@ Generic app update manifest service for Cloudflare Pages Functions + R2, located
 
 ```
 functions/api/v1/apps/[appId]/[platform]/[channel]/latest.ts   read-only manifest API
-functions/api/v1/apps/[appId]/feedback.ts                      anonymous feedback upload
+functions/api/v1/apps/[appId]/feedback.ts                      unauthenticated feedback upload
 functions/api/v1/admin/feedback/                               feedback list/detail/download/delete
 site/                                                          Astro download site
 public/404.html                                                static 404 override
@@ -30,7 +30,7 @@ GET /api/v1/apps/{appId}/{platform}/{channel}/latest?arch=arm64-v8a
 GET /api/v1/apps/{appId}/{platform}/{channel}/public-latest
 GET /api/v1/apps/{appId}/{platform}/{channel}/releases
 GET /api/v1/install-kits/{kitId}/{channel}/latest
-POST /api/v1/apps/{appId}/feedback                                 (anonymous)
+POST /api/v1/apps/{appId}/feedback                                 (unauthenticated)
 DELETE /api/v1/admin/releases?channel={channel}&releaseKey={versionName}  (admin)
 GET    /api/v1/admin/feedback?app={appId}&limit=50&cursor=...      (admin)
 GET    /api/v1/admin/feedback/{id}                                 (admin)
@@ -76,13 +76,14 @@ Both use the manifest `versionName` (falling back to `version` when no display n
 
 ## User feedback
 
-DiPlay can upload an anonymous diagnostic bundle from Settings → Diagnostics → 一键反馈 (and from the CarPlay connection-failure panel). The client builds a trimmed, redacted zip and posts multipart form-data:
+DiPlay can upload a diagnostic bundle without signing in from Settings → Diagnostics → 一键反馈 (and from the CarPlay connection-failure panel). The client builds a trimmed, redacted zip and posts multipart form-data:
 
 ```
 POST /api/v1/apps/diplay/feedback
 Content-Type: multipart/form-data
 
-meta    JSON, schemaVersion=1, 32-hex feedback id, category, description, entry, app/device/session, bundleBytes, bundleSha256
+meta    JSON, schemaVersion=1, 32-hex feedback id, category, required description,
+        optional 10-character clientId, entry, app/device/session, bundleBytes, bundleSha256
 bundle  application/zip, ≤5MB
 ```
 
@@ -92,7 +93,8 @@ The server validates the request before writing anything:
 | --- | --- | --- |
 | request body | 6MB | `413 request_too_large` |
 | bundle size | 5MB | `413 bundle_too_large` |
-| description | 2000 characters | `422 description_too_long` |
+| description | 1–2000 non-whitespace characters when `clientId` is present; legacy clients without it may send empty descriptions | `422 invalid_meta` / `422 description_too_long` |
+| client ID | optional `^[A-Za-z0-9_-]{10}$` | `422 invalid_meta` |
 | feedback id | `^[0-9a-f]{32}$` | `422 invalid_meta` |
 | category | `connection display audio navigation vehicle other` | `422 invalid_meta` |
 | bundle SHA-256 / bytes | must match `meta` | `422 bundle_sha256_mismatch` / `bundle_size_mismatch` |
@@ -103,7 +105,7 @@ The server validates the request before writing anything:
 
 Only `feedback.json`, `report.txt` and `manifest.json` are decompressed; logs are never expanded on the server. A valid upload returns `201 {"ok":true,"id":"…","receivedAt":…}`. Re-posting the same feedback id returns `200` with `duplicate: true` and never overwrites the archived bundle.
 
-The route is deliberately anonymous: no account, StableClientId, phone name, IP or other device identifier is written into the bundle, the index or the admin console. The client address is only used as a hashed, short-TTL counter key in `RATE_KV`. Feedback data is private and served only to a signed-in admin session. The contract lives in `schema/feedback-v1.schema.json`.
+Feedback requires no account or contact details. Current DiPlay clients include their stable 10-character installation ID in the bundle, index and admin console so reports from the same installation can be correlated. Older clients omit this field. Phone names and IP addresses are not included in feedback metadata. The client address is only used as a hashed, short-TTL counter key in `RATE_KV`. Feedback data is private and served only to a signed-in admin session. The contract lives in `schema/feedback-v1.schema.json`.
 
 ### Storage and retention
 

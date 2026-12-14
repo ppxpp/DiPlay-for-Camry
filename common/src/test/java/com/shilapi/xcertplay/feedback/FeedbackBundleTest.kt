@@ -42,7 +42,7 @@ class FeedbackBundleTest {
     }
 
     @Test
-    fun bundleContainsRequiredEntriesAndNoPersistentIdentity() {
+    fun bundleContainsRequiredEntriesAndClientId() {
         File(context.filesDir, "logs/diplay.log").writeText(
             "peer=12:34:56:78:90:AB\npassword=secret\nnormal line\n",
         )
@@ -57,7 +57,7 @@ class FeedbackBundleTest {
             val feedback = zip.getInputStream(zip.getEntry("feedback.json")).reader().readText()
             val report = zip.getInputStream(zip.getEntry("report.txt")).reader().readText()
             val log = zip.getInputStream(zip.getEntry("logs/diplay.log")).reader().readText()
-            assertFalse(feedback.contains("StableClientId"))
+            assertEquals(meta().clientId, JSONObject(feedback).getString("clientId"))
             assertFalse(feedback.contains("Alice's iPhone"))
             assertFalse(report.contains("Alice's iPhone"))
             assertFalse(report.contains("12:34:56:78:90:AB"))
@@ -186,5 +186,6 @@ class FeedbackBundleTest {
         androidApi = 30,
         sessionMode = "wireless",
         sessionState = "failed",
+        clientId = "test_ID-12",
     )
 }

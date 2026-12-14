@@ -94,6 +94,7 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env, params }
     receivedAt,
     category: meta.category,
     description: meta.description,
+    ...(meta.clientId === undefined ? {} : { clientId: meta.clientId }),
     entry: meta.entry,
     ...(meta.failureStage === undefined ? {} : { failureStage: meta.failureStage }),
     app: meta.app,

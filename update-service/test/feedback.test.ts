@@ -217,6 +217,63 @@ describe("feedback upload", () => {
     expect(index.bundleBytes).toBe(bytes.byteLength);
   });
 
+  it("stores a valid client ID and requires descriptions from identified clients", async () => {
+    const bucket = memoryBucket();
+    const id = feedbackId(101);
+    const clientId = "Abc_123-xY";
+    const bytes = bundleBytes(id, { clientId });
+    const meta = await metaFor(id, bytes, { clientId });
+    const response = await post(bucket, { bytes, meta });
+
+    expect(response.status).toBe(201);
+    const body = (await response.json()) as any;
+    const keys = feedbackKeys(APP, id, body.receivedAt);
+    const index = JSON.parse(new TextDecoder().decode(bucket.store.get(keys.indexKey)!));
+    expect(index.clientId).toBe(clientId);
+
+    const { env, headers } = await adminContext(bucket);
+    const detail = await call(detailFeedback, env, {
+      headers,
+      url: `${BASE}/api/v1/admin/feedback/${id}`,
+      params: { id },
+    });
+    expect((await detail.json() as any).clientId).toBe(clientId);
+
+    const emptyId = feedbackId(102);
+    const emptyBytes = bundleBytes(emptyId, { clientId, description: "   " });
+    const emptyMeta = await metaFor(emptyId, emptyBytes, { clientId, description: "   " });
+    const empty = await post(bucket, { bytes: emptyBytes, meta: emptyMeta });
+    expect(empty.status).toBe(422);
+    expect((await empty.json() as any).error).toBe("invalid_meta");
+
+    const invalidIdBytes = bundleBytes(feedbackId(103), { clientId: "bad" });
+    const invalidClientId = await post(bucket, {
+      bytes: invalidIdBytes,
+      meta: await metaFor(feedbackId(103), invalidIdBytes, { clientId: "bad" }),
+    });
+    expect(invalidClientId.status).toBe(422);
+  });
+
+  it("requires the bundle and upload metadata to agree on client ID", async () => {
+    const bucket = memoryBucket();
+    const id = feedbackId(105);
+    const bytes = bundleBytes(id, { clientId: "Abc_123-xY" });
+    for (const clientId of [undefined, "Abc_123-xZ"]) {
+      const meta = await metaFor(id, bytes, { clientId });
+      const response = await post(bucket, { bytes, meta });
+      expect(response.status).toBe(422);
+    }
+  });
+
+  it("keeps accepting legacy feedback without a client ID or description", async () => {
+    const bucket = memoryBucket();
+    const id = feedbackId(104);
+    const bytes = bundleBytes(id, { description: "" });
+    const meta = await metaFor(id, bytes, { description: "" });
+    const response = await post(bucket, { bytes, meta });
+    expect(response.status).toBe(201);
+  });
+
   it("treats a repeated feedback id as an idempotent success", async () => {
     const bucket = memoryBucket();
     const first = await uploadValid(bucket, 2);
