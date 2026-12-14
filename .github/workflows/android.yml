@@ -100,6 +100,19 @@ jobs:
           } > .signing/signing.properties
           chmod 600 .signing/signing.properties
       - uses: gradle/actions/setup-gradle@v4
+      - name: Prefetch Robolectric SDKs prone to rate limiting
+        run: |
+          for version in 13-robolectric-9030017-i7 14-robolectric-10818077-i7; do
+            artifact="org/robolectric/android-all-instrumented/$version"
+            jar="android-all-instrumented-$version.jar"
+            dest="$HOME/.m2/repository/$artifact"
+            mkdir -p "$dest"
+            url="https://repo.maven.apache.org/maven2/$artifact/$jar"
+            curl --fail --silent --show-error --location --retry 5 --retry-max-time 120 "$url.sha512" -o "$dest/$jar.sha512"
+            curl --fail --silent --show-error --location --retry 5 --retry-max-time 120 "$url" -o "$dest/$jar.tmp"
+            (cd "$dest" && printf '%s  %s\n' "$(cat "$jar.sha512")" "$jar.tmp" | sha512sum --check)
+            mv "$dest/$jar.tmp" "$dest/$jar"
+          done
       - name: Run selected unit tests
         env:
           GRADLE_TASKS: ${{ needs.scope.outputs.tests }}
