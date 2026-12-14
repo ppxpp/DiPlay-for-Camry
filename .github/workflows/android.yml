@@ -103,6 +103,7 @@ jobs:
       - name: Run selected unit tests
         env:
           GRADLE_TASKS: ${{ needs.scope.outputs.tests }}
+          JAVA_TOOL_OPTIONS: -Drobolectric.dependency.repo.url=https://repo.maven.apache.org/maven2
         run: |
           read -r -a tasks <<< "$GRADLE_TASKS"
           ./gradlew -PdiplaySourceOnly=true --build-cache "${tasks[@]}" --stacktrace
