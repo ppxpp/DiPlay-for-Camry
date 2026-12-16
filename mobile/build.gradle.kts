@@ -40,8 +40,8 @@ android {
         applicationId = "com.gtmc.app.fengyunyx.b819"
         minSdk = 23
         targetSdk = 37
-        versionCode = 6003
-        versionName = "DiPlay凯美瑞A导航适配版_0.6.3"
+        versionCode = 6004
+        versionName = "DiPlay凯美瑞A导航适配版_0.6.4"
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
     }
 
