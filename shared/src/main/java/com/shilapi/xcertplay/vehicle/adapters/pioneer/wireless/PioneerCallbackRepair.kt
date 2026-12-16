@@ -56,12 +56,20 @@ internal class PioneerCallbackRepair(
         // Only the selected phone's lower-level identity can authorize disconnect.
         val active = current.ports.filter { it.connected || it.lowerStatus != 0 }
         if (active.isNotEmpty()) {
-            check(active.size == 1 && active.single().index == 0 && active.single().connected &&
-                active.single().lowerStatus == 0 &&
-                ownsPreviousPort(context,device.address,active.single().uuid) && PioneerBlueforceNative.sameAddress(active.single().address,device.address)) {
+            val candidate = active.singleOrNull()
+            val sameOwner = candidate != null && candidate.connected && candidate.lowerStatus == 0 &&
+                candidate.index == 0 && ownsPreviousPort(context,device.address,candidate.uuid) &&
+                PioneerBlueforceNative.sameAddress(candidate.address,device.address)
+            // Multi-phone CarPlay is not a supported scenario. If index0 is an Apple
+            // candidate that belongs to another paired phone, release it and let the
+            // selected phone claim index0 again.
+            val foreignAppleCandidate = candidate != null && candidate.connected && candidate.lowerStatus == 0 &&
+                PioneerSerialOwnership.isAppleCandidate(candidate.uuid, candidate.index)
+            check(active.size == 1 && (sameOwner || foreignAppleCandidate)) {
                 "底层存在其他占用/未完成请求；不自动清理，请先从原车蓝牙界面断开后重试"
             }
-            log("补通回调后，正常断开目标 iPhone 的残留 index0；不强改连接标志")
+            log(if (sameOwner) "补通回调后，正常断开目标 iPhone 的残留 index0；不强改连接标志"
+                else "补通回调后，释放非所选手机/旧连接的 index0 Apple 串口；不强改连接标志")
             check(binder.stopCandidate() == listOf(0)) { "目标残留串口断开未受理" }
             val end = SystemClock.elapsedRealtime()+8000
             while (SystemClock.elapsedRealtime()<end) {

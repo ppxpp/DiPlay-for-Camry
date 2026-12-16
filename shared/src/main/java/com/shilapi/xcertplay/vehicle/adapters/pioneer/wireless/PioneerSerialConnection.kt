@@ -52,7 +52,7 @@ internal class PioneerSerialConnection(
                 // The OEM configuration call can open a port on a different UUID index.
                 // Release it before requesting the iAP2 connection through index0.
                 if (!idle()) {
-                    check(selected(device)) { "配置阶段连接的设备与所选 iPhone 不符" }
+                    if (!selected(device)) log("配置阶段连接到了非所选手机；释放 Apple 串口")
                     check(binder.stopCandidate() == listOf(0)) { "配置阶段串口断开未受理" }
                     waitFor("配置阶段串口释放", 10000) { idle() }
                 }
@@ -66,18 +66,47 @@ internal class PioneerSerialConnection(
             check(PioneerBlueforceNative.open() == "OK") { "连接前重新注册失败" }
             owned = true // Even a timed-out/rejected IPC may have changed the server.
             check(binder.startCandidate() == listOf(0)) { "index0 连接未受理；-109 表示选择阶段没有目标" }
-            val cacheReady = runCatching {
+            var cacheReady = runCatching {
                 waitFor("index0 连接", 20000) { binder.query(134, 0) == listOf(0, 1) }
             }
             if (cancelled.get()) error("测试已停止")
-            val audited = repair.audit()
-            val port = audited.ports.single { it.index == 0 }
-            check(audited.registered && port.connected && port.lowerStatus == 0 &&
-                PioneerBlueforceNative.sameAddress(port.address,device.address)) {
-                "index0 底层连接未确认：cache=${port.cached} native=${port.connected}/${port.lowerStatus} target=${port.address}；${cacheReady.exceptionOrNull()?.message}"
+            // index0 can be connected to another paired phone. That is not a valid CarPlay
+            // owner: release the Apple candidate, wait for idle, then let the selected phone
+            // claim index0 again. No other phone's HFP/A2DP is disconnected here.
+            val addressWaitEnd = SystemClock.elapsedRealtime() + 3_000
+            while (binder.query(134, 0) != listOf(0, 0) && SystemClock.elapsedRealtime() < addressWaitEnd) {
+                Thread.sleep(250)
             }
-            check(port.uuid.replace("-", "").equals("00000000DECAFADEDECADEAFDECACAFE",true)) {
-                "底层串口 UUID 不符：${port.uuid}；禁止发送"
+            var audited: PioneerCallbackRepair.Result? = runCatching { repair.audit() }.getOrNull()
+            var port = audited?.ports?.firstOrNull { it.index == 0 }
+            val foreignByPort = port != null && port.connected &&
+                !PioneerBlueforceNative.sameAddress(port.address, device.address)
+            val foreignByHost = !selected(device) && binder.query(134, 0) != listOf(0, 0)
+            if (foreignByPort || foreignByHost) {
+                if (port != null && !PioneerSerialOwnership.isAppleCandidate(port.uuid, port.index)) {
+                    error("index0 不是 Apple 串口：uuid=${port.uuid}；禁止断开")
+                }
+                log("index0 连接到了非所选手机；释放 Apple 串口后重新连接")
+                check(binder.stopCandidate() == listOf(0)) { "非所选手机 index0 串口断开未受理" }
+                waitFor("非所选手机 index0 串口释放", 8000) { binder.query(134, 0) == listOf(0, 0) }
+                if (!idle()) repair.clearIdle()
+                owned = true
+                check(binder.startCandidate() == listOf(0)) { "index0 重连未受理" }
+                cacheReady = runCatching {
+                    waitFor("index0 重连", 20000) { binder.query(134, 0) == listOf(0, 1) }
+                }
+                if (cancelled.get()) error("测试已停止")
+                audited = repair.audit()
+                port = audited.ports.single { it.index == 0 }
+            }
+            val confirmed = checkNotNull(audited) { "index0 串口审计不可用" }
+            val confirmedPort = checkNotNull(port) { "index0 串口审计缺少 port0" }
+            check(confirmed.registered && confirmedPort.connected && confirmedPort.lowerStatus == 0 &&
+                PioneerBlueforceNative.sameAddress(confirmedPort.address,device.address)) {
+                "index0 底层连接未确认：cache=${confirmedPort.cached} native=${confirmedPort.connected}/${confirmedPort.lowerStatus} target=${confirmedPort.address}；${cacheReady.exceptionOrNull()?.message}"
+            }
+            check(PioneerSerialOwnership.isAppleCandidate(confirmedPort.uuid, confirmedPort.index)) {
+                "底层串口 UUID 不符：${confirmedPort.uuid}；禁止发送"
             }
             if (cacheReady.isFailure) log("上层状态未更新；已核对底层目标、UUID、连接标志。继续一次真实 iAP2 验证，不把该状态当作成功")
             check(selected(device)) { "串口地址与所选 iPhone 不符，禁止发送" }
@@ -96,18 +125,31 @@ internal class PioneerSerialConnection(
         released=!owned
         try {
             if(owned) {
-                var port=cleanupRepair.audit().ports.single { it.index==0 }
-                if(port.connected || port.lowerStatus!=0) {
-                    check(PioneerSerialOwnership.matchesPort(device.address,port.address,port.uuid,port.index)) {
+                val audited = runCatching { cleanupRepair.audit() }.getOrNull()
+                val port = audited?.ports?.firstOrNull { it.index == 0 }
+                if(port != null && (port.connected || port.lowerStatus!=0)) {
+                    val sameOwner = PioneerSerialOwnership.matchesPort(device.address,port.address,port.uuid,port.index)
+                    val foreignAppleCandidate = PioneerSerialOwnership.isAppleCandidate(port.uuid, port.index)
+                    check(sameOwner || foreignAppleCandidate) {
                         "Pioneer port identity changed; not disconnecting"
                     }
+                    if (!sameOwner) log("关闭阶段释放非所选手机/旧连接的 index0 Apple 串口")
                     check(binder.stopCandidate()==listOf(0)) { "Pioneer disconnect rejected" }
                     waitFor("Pioneer native disconnect",8000,true) {
-                        port=cleanupRepair.audit().ports.single { it.index==0 }
-                        !port.connected && port.lowerStatus==0
+                        binder.query(134,0)==listOf(0,0)
+                    }
+                } else if (port == null && binder.query(134,0)!=listOf(0,0)) {
+                    // Callback audit can be unavailable after a partial vendor-service
+                    // repair. With multi-phone CarPlay unsupported, releasing index0 is
+                    // still safer than leaving the selected phone permanently blocked.
+                    log("串口审计不可用，直接释放 index0 Apple 串口")
+                    check(binder.stopCandidate()==listOf(0)) { "Pioneer disconnect rejected" }
+                    waitFor("Pioneer native disconnect",8000,true) {
+                        binder.query(134,0)==listOf(0,0)
                     }
                 }
-                if(!idle()) cleanupRepair.clearIdle()
+                if(!idle()) runCatching { cleanupRepair.clearIdle() }
+                    .onFailure { log("清理残留缓存失败：${it.cause ?: it}") }
                 waitFor("Pioneer disconnect",8000,true) { idle() }
             }
             released=idle() && adapter.query("isConnecting")==false
