@@ -78,3 +78,5 @@ __pycache__/
 
 # Local packages, extracted firmware and device debugging bundles.
 /artifacts/
+# Written by scripts/download_count.py when the site is deployed
+site/assets/downloads.json

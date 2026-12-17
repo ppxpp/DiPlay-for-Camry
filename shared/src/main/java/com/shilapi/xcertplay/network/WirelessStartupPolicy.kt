@@ -1,5 +1,6 @@
 package com.shilapi.xcertplay.network
 
+import com.shilapi.xcertplay.orchestration.ConnectionFailureCause
 import java.io.IOException
 
 object WirelessStartupPolicy {
@@ -30,4 +31,9 @@ enum class WirelessStartupFailure {
         this != BLUETOOTH_CONFIGURATION_CONFLICT && this != BOOT_COMPLETED_TIMEOUT
 }
 
-class WirelessStartupException(val reason: WirelessStartupFailure, message: String, val timeoutMillis: Long? = null) : IOException(message)
+class WirelessStartupException(
+    val reason: WirelessStartupFailure,
+    message: String,
+    val timeoutMillis: Long? = null,
+    val knownCause: ConnectionFailureCause? = null,
+) : IOException(message)

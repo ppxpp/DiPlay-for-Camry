@@ -76,6 +76,8 @@ class CarPlayRuntimeConfig(
     val existingWifiPassphrase: String = "",
     val waitForBootCompleted: Boolean = false,
     val reconcileCamryBootHotspot: Boolean = false,
+    /** Interface override for units whose station LAN runs on an interface Android does not report as Wi-Fi, e.g. a USB NIC on eth1. */
+    val existingWifiInterface: String? = null,
 ) {
     init {
         require(iphoneDevices.all { it.vendorId == APPLE_VENDOR_ID }) {

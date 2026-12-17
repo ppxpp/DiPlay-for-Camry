@@ -34,6 +34,7 @@ class Iap2WiredControlClient(
         maxStartRequests: Int = Int.MAX_VALUE,
         onStartSessionSent: () -> Unit = {},
         onAuthenticated: () -> Unit = {},
+        startSessionAgain: () -> StartAgain = { StartAgain.DONE },
     ): Iap2WiredControlResult {
         require(maxStartRequests > 0)
         require(availableCurrentMilliAmps in 0..0xffff) {
@@ -69,6 +70,7 @@ class Iap2WiredControlClient(
         var startRetries = 0
         var startRequests = 0
         var startLimitLogged = false
+        var startAgainDecided = false
         val location = Iap2LocationReporter(locationProvider, onProgress)
         val vehicleStatus = Iap2VehicleStatusReporter(vehicleStatusProvider, onProgress)
         try {
@@ -87,9 +89,24 @@ class Iap2WiredControlClient(
                 }
                 location.tick { send(it, deadlineNanos) }
                 vehicleStatus.tick { send(it, deadlineNanos) }
-                val pollTimeout = if (LocalConnectionExperiments.SHORT_CONTROL_POLL)
+                var startAgainPending = false
+                if (!startAgainDecided && stage == Iap2WiredControlStage.CARPLAY_START_SENT) {
+                    when (startSessionAgain()) {
+                        StartAgain.WAIT -> startAgainPending = true
+                        StartAgain.DONE -> startAgainDecided = true
+                        StartAgain.SEND -> {
+                            startAgainDecided = true
+                            send(carPlayStartSession(endpoint), deadlineNanos)
+                            carPlayStartSessions++
+                            onProgress(START_SESSION_AGAIN_PROGRESS)
+                        }
+                    }
+                }
+                val pollTimeout = (if (LocalConnectionExperiments.SHORT_CONTROL_POLL)
                     minOf(1_000L, vehicleStatus.pollTimeout(location.pollTimeout(remaining)))
-                else vehicleStatus.pollTimeout(location.pollTimeout(remaining))
+                else vehicleStatus.pollTimeout(location.pollTimeout(remaining))).let {
+                    if (startAgainPending) minOf(it, START_AGAIN_POLL_MILLIS) else it
+                }
                 val incoming = session.recv(pollTimeout)
                 if (incoming == null) {
                     if (session.isClosed) {
@@ -154,8 +171,14 @@ class Iap2WiredControlClient(
         session.send(frame, requireRemaining(deadlineNanos))
     }
 
+    /** Asked while a session is awaited after `carplay-start-session`; see WiredStartAgain. */
+    enum class StartAgain { WAIT, SEND, DONE }
+
     companion object {
         const val NO_TIMEOUT_MILLIS = Long.MAX_VALUE
+        const val START_SESSION_AGAIN_PROGRESS =
+            "iap2 tx=0x4301 carplay-start-session again: no AirPlay connection since the USB network opened"
+        private const val START_AGAIN_POLL_MILLIS = 500L
         private const val CARPLAY_AVAILABILITY = 0x4300
         private const val CARPLAY_START_SESSION = 0x4301
         private const val DEFAULT_TIMEOUT_MILLIS = 60_000L

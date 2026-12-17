@@ -1,11 +1,13 @@
 package com.shilapi.xcertplay.media
 
 import android.media.AudioFormat as AndroidAudioFormat
+import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.MediaRecorder
 import android.media.audiofx.AcousticEchoCanceler
 import android.media.audiofx.AudioEffect
 import android.media.audiofx.NoiseSuppressor
+import android.os.Build
 import android.util.Log
 import com.shilapi.xcertplay.airplay.AudioCodecKind
 import com.shilapi.xcertplay.airplay.MicrophoneConfig
@@ -45,6 +47,8 @@ internal class MicrophoneUplink(
     },
     private val noAudioRestartMillis: Long = NO_AUDIO_RESTART_MILLIS,
     private val inputAudioManager: android.media.AudioManager? = null,
+    /** Read for a report window that recorded no sound; see [silenceDetail]. */
+    private val audioManager: AudioManager? = null,
 ) : Closeable {
     private val experiment = com.shilapi.xcertplay.pioneer.PioneerAudioExperiments.current()
     private val pioneerExperiment get() = vehicleMicrophoneLease != null
@@ -122,11 +126,7 @@ internal class MicrophoneUplink(
                 }
             else -> MediaRecorder.AudioSource.MIC
         }
-        stats.useSource(when (source) {
-            MediaRecorder.AudioSource.MIC -> "MIC"
-            MediaRecorder.AudioSource.VOICE_RECOGNITION -> "VOICE_RECOGNITION"
-            else -> "VOICE_COMMUNICATION"
-        })
+        stats.useSource(source)
         val nextEncoder = if (config.codec == AudioCodecKind.OPUS) {
             opusEncoderFactory(config.bitrate ?: 48_000)
         } else {
@@ -148,7 +148,7 @@ internal class MicrophoneUplink(
         // Some head units throw on VOICE_RECOGNITION at build(); VOICE_COMMUNICATION works there.
         val nextRecorder = createRecorder(source, channelMask, bufferSize)
             ?: if (source == MediaRecorder.AudioSource.VOICE_RECOGNITION && vehicleMicrophoneLease == null) {
-                stats.useVoiceCommunicationSource()
+                stats.useSource(MediaRecorder.AudioSource.VOICE_COMMUNICATION)
                 createRecorder(MediaRecorder.AudioSource.VOICE_COMMUNICATION, channelMask, bufferSize)
             } else {
                 null
@@ -367,6 +367,8 @@ internal class MicrophoneUplink(
                 "micToken" to runCatching { vehicleMicrophoneLease?.currentToken() }.getOrNull()))
             routeType(recorder)
         }
+        val ownSession = recorder.audioSessionId
+        val silence = audioManager?.let { manager -> { silenceDetail(manager, ownSession) } }
         var canceller = echoCanceller
         var clock = canceller?.let { CaptureClock(config.sampleRate) }
         val reference = canceller?.let { ShortArray(it.frameSamples) }
@@ -422,7 +424,7 @@ internal class MicrophoneUplink(
                     return
                 }
                 if (count == 0) {
-                    stats.flush(routeType = routeInfo)
+                    stats.flush(routeType = routeInfo, silence = silence)
                     // A recorder that starts with no input device routed returns 0 bytes at once, for
                     // as long as it runs: a Leapmotor T03 (Android 7.1) did this for minutes of Siri and
                     // call capture (#566). Restart it, and pause between empty reads instead of spinning.
@@ -475,7 +477,7 @@ internal class MicrophoneUplink(
                         filled = 0
                     }
                 }
-                stats.flush(routeType = routeInfo)
+                stats.flush(routeType = routeInfo, silence = silence)
             }
         } catch (error: Exception) {
             if (running.get()) {
@@ -483,7 +485,7 @@ internal class MicrophoneUplink(
                 stats.failure(MicrophoneFailureStage.CAPTURE, error)
             }
         } finally {
-            stats.flush(ended = true, routeType = routeInfo)
+            stats.flush(ended = true, routeType = routeInfo, silence = silence)
             running.set(false)
             try { release() } finally { workerLease.close() }
         }
@@ -541,6 +543,22 @@ internal class MicrophoneUplink(
     }
 
     private fun routeType(recorder: AudioRecord): Int? = runCatching { recorder.routedDevice?.type }.getOrNull()
+
+    /**
+     * The audio mode and the sources of the other recordings running now. A head unit that stays in
+     * communication mode after a call, or another app holding the microphone, can each leave this one silent.
+     * Other apps' recordings carry no package name for a normal app, only their source.
+     */
+    private fun silenceDetail(manager: AudioManager, ownSession: Int): String {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) {
+            return "audioMode=${manager.mode} otherRecordings=unavailable"
+        }
+        val others = manager.activeRecordingConfigurations
+            .filter { it.clientAudioSessionId != ownSession }
+            .map { MicrophoneCaptureStats.sourceName(it.clientAudioSource) }
+        return "audioMode=${manager.mode} otherRecordings=" +
+            if (others.isEmpty()) "none" else others.take(MAX_LISTED_RECORDINGS).joinToString(",", "[", "]")
+    }
 
     /** Capture can continue with the same recorder if the optional native processor stops working. */
     @Synchronized
@@ -641,6 +659,7 @@ internal class MicrophoneUplink(
         const val NO_AUDIO_RESTART_MILLIS = 1_000L
         const val MAX_NO_AUDIO_RESTARTS = 3
         const val EMPTY_READ_PAUSE_MILLIS = 5L
+        const val MAX_LISTED_RECORDINGS = 4
     }
 }
 

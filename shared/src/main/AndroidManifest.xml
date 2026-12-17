@@ -1,5 +1,10 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools">
 
+    <!-- Guards the run-time USB permission result receivers on Android 12 and older. -->
+    <permission
+        android:name="${applicationId}.USB_PERMISSION_RESULT"
+        android:protectionLevel="signature" />
+    <uses-permission android:name="${applicationId}.USB_PERMISSION_RESULT" />
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- Optional OEM/system grant; ordinary installs fall back to USB user consent. -->
     <uses-permission android:name="android.permission.MANAGE_USB" tools:ignore="ProtectedPermissions" />
