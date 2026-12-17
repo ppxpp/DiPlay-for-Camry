@@ -1,39 +1,105 @@
-name: Other bug (display, audio, installation or controls)
-description: Report a problem other than a connection failure or disconnection.
-title: '[Bug] '
+name: BUG 反馈
+description: 提交 DiPlay 八代半凯美瑞 A 导航适配版的问题
+title: "[BUG] "
+labels: ["bug"]
 body:
   - type: markdown
     attributes:
       value: |
-        For USB/Bluetooth/Wi-Fi connection failures, getting stuck opening CarPlay, reconnect loops, disconnects or connection-dependent stutter, use the [Connection problem form](https://github.com/shihabal3amri/DiPlay/issues/new?template=connection.yml). Connection reports require diagnostic logs.
+        提交前请先在 DiPlay 内使用“一键反馈”，并记下反馈编号。
 
-        Test while parked. Reports are public: review diagnostic files and remove personal information before attaching them. Never post credentials.
+        本模板用于公开跟踪问题，请勿填写热点密码、签名文件或其他隐私信息。
   - type: input
-    id: version
-    attributes: {label: DiPlay version, placeholder: 'Exact version from Settings → About'}
-    validations: {required: true}
+    id: feedback-number
+    attributes:
+      label: 一键反馈编号
+      description: 在应用内“一键反馈”发送成功后显示。没有编号的反馈可能无法定位日志。
+      placeholder: "例如：123456"
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: 问题描述
+      description: 发生了什么？什么时候开始？能否稳定复现？
+    validations:
+      required: true
+  - type: textarea
+    id: photos
+    attributes:
+      label: 故障照片
+      description: 请把车机屏幕、设置页或报错画面的照片直接拖到本输入框。
+      placeholder: "拖入照片后会自动生成图片链接"
+    validations:
+      required: true
   - type: input
     id: car
-    attributes: {label: Car and head-unit model, placeholder: 'Car model/year, head unit, DiLink/Android version and exact firmware'}
-    validations: {required: true}
+    attributes:
+      label: 车型
+      value: 八代半凯美瑞 A 导航车机
+      description: A 导航的判断方法：车机内有“车载微信”APP；没有则不是 A 导航。
+    validations:
+      required: true
   - type: input
-    id: phone
-    attributes: {label: iPhone model and exact iOS version}
-    validations: {required: true}
+    id: firmware
+    attributes:
+      label: 车机固件版本
+      description: 可在车机设置/关于中查看；不清楚可留空。
+      placeholder: "例如：NVF-9108ZT ..."
+  - type: input
+    id: iphone
+    attributes:
+      label: iPhone 型号与系统版本
+      placeholder: "例如：iPhone 15 / iOS 18.7"
+    validations:
+      required: true
   - type: dropdown
-    id: transport
+    id: connection
     attributes:
-      label: Connection
-      options: ['Wireless: built-in car hotspot', 'Wireless: Wi-Fi Direct', 'Wireless: Existing Wi-Fi / Same LAN', USB, Both, 'Other / unsure']
-    validations: {required: true}
+      label: 连接方式
+      options:
+        - USB 有线
+        - 车机 5GHz 热点
+        - 车载热点
+        - Wi-Fi P2P
+        - 现有 Wi-Fi / 同一局域网
+        - 未连接 / 其他
+    validations:
+      required: true
   - type: textarea
-    id: reproduce
+    id: steps
     attributes:
-      label: What happened and how to reproduce it
-      description: 'Include expected behavior, steps, relevant settings and the approximate failure time. For wireless, include the backend, band/channel if shown, and whether the car is also connected to another Wi-Fi network. For Same LAN, include the router model and whether client isolation is enabled.'
-    validations: {required: true}
+      label: 复现步骤
+      description: 请按顺序写清楚操作步骤。
+    validations:
+      required: true
   - type: textarea
-    id: diagnostics
+    id: expected
     attributes:
-      label: Diagnostic report or recording
-      description: 'Reproduce on the latest official release, then Settings → Diagnostics → Save diagnostic report. Android 10+ normally saves to Downloads/DiPlay; Android 7.1–9 uses a document picker. If saving is unavailable, use View report or Share in the confirmation. Review the text before attaching it and never include your hotspot password. Include the approximate failure time. For installation failures, attach the installer error and Android/API version; an in-app report may not be available.'
+      label: 预期结果
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: 实际结果
+    validations:
+      required: true
+  - type: input
+    id: occurred-at
+    attributes:
+      label: 发生时间
+      description: 尽量精确到分钟，便于用反馈编号查日志。
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: 提交前确认
+      options:
+        - label: 我已使用应用内“一键反馈”，并填写了反馈编号
+          required: true
+        - label: 我已附上故障照片
+          required: true
+        - label: 我已搜索现有 Issue，确认不是重复问题
+          required: true
+        - label: 我没有公开热点密码、签名文件或其他隐私信息
+          required: true
