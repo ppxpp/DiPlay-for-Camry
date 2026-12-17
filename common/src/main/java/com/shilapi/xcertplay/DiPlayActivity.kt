@@ -412,11 +412,6 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        if (savedInstanceState == null && BootReceiver.deferEarlyEntry(this, intent)) {
-            forwardingToProjection = true
-            finish()
-            return
-        }
         UpdateMaintenance.schedule(applicationContext, installedVersionCode())
         com.shilapi.xcertplay.pioneer.PioneerDebugRuntime.log(this,
             "UI_ROUTE home create action=${intent.action} page=${intent.getStringExtra("page")} session=${CarPlayBackgroundSession.hasSession()} host=${CarPlayBackgroundSession.hasHost()}")

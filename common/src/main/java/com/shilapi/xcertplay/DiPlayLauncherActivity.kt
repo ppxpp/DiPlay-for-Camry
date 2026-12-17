@@ -9,12 +9,6 @@ import com.shilapi.xcertplay.pioneer.PioneerDebugRuntime
 class DiPlayLauncherActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        if (BootReceiver.deferEarlyEntry(this, intent)) {
-            PioneerDebugRuntime.log(this, "UI_ROUTE launcher deferred until Camry boot gate")
-            finish()
-            overridePendingTransition(0, 0)
-            return
-        }
         val resumeProjection = Disclaimer.acceptedForCurrentVersion(this) &&
             DiPlayActivity.isDefaultEntry(intent) && CarPlayBackgroundSession.hasProjection()
         val target = if (resumeProjection) CarPlayHostActivity::class.java else DiPlayActivity::class.java

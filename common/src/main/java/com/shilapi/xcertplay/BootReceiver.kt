@@ -1,6 +1,5 @@
 package com.shilapi.xcertplay
 
-import android.app.Activity
 import android.app.AlarmManager
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
@@ -9,7 +8,6 @@ import android.content.Intent
 import android.hardware.usb.UsbManager
 import android.os.Build
 import android.os.Handler
-import android.os.IBinder
 import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
@@ -19,7 +17,7 @@ import com.shilapi.xcertplay.pioneer.CamryApplicationDefaults
 import com.shilapi.xcertplay.telecom.PhoneAudioRoute
 import com.shilapi.xcertplay.vehicle.adapters.pioneer.wireless.PioneerBootApFrequency
 
-/** Starts DiPlay after boot and releases deferred third-party launch requests. */
+/** Starts DiPlay after boot and retries the Camry boot gate. */
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action == UsbManager.ACTION_USB_DEVICE_ATTACHED) {
@@ -30,7 +28,7 @@ class BootReceiver : BroadcastReceiver() {
                     usbBootRequested = true
                     val now = SystemClock.elapsedRealtime()
                     Log.i(TAG, "CAMRY_WIRELESS phase=BOOT_GATE_REQUESTED monoMs=$now uptimeMs=${SystemClock.uptimeMillis()} source=usb_attached")
-                    scheduleGateCheck(context, fromThirdParty = false, fromUsb = true)
+                    scheduleGateCheck(context, fromUsb = true)
                 }
             }
             return
@@ -45,9 +43,7 @@ class BootReceiver : BroadcastReceiver() {
             PhoneAudioRoute.attach(context)
             CamryApplicationDefaults.applyOnce(context)
         }
-        val fromThirdParty = if (first) !launchEnabled && thirdPartyBootPending
-            else intent.getBooleanExtra(FROM_THIRD_PARTY, false)
-        if (!launchEnabled && !fromThirdParty) return
+        if (!launchEnabled) return
         if (bootLaunchDispatched) {
             if (first) StartupDiagnosticSnapshot.launchResult(context)
             return
@@ -59,9 +55,9 @@ class BootReceiver : BroadcastReceiver() {
         val pioneer = gateApplies(context)
         if (fromUsb && !pioneer) return
         if (first && pioneer) prepareBootAp(context, "boot_broadcast")
-        val settle = (fromUsb || fromThirdParty) && !hasReceivedBootBroadcast(context)
+        val settle = fromUsb && !hasReceivedBootBroadcast(context)
         if (pioneer && !launchGateReady(settle, intent.getLongExtra(READY_AT, 0))) {
-            scheduleGateCheck(context, fromThirdParty, intent.getLongExtra(DEADLINE, 0), fromUsb, settle)
+            scheduleGateCheck(context, intent.getLongExtra(DEADLINE, 0), fromUsb, settle)
             return
         }
 
@@ -72,24 +68,18 @@ class BootReceiver : BroadcastReceiver() {
                 val openedAt = SystemClock.elapsedRealtime()
                 putExtra(GATE_OPENED_AT, openedAt)
                 if (launchEnabled) authorizeBootHotspotCheck(openedAt)
-                val source = when {
-                    fromThirdParty -> "third_party"
-                    fromUsb -> "usb_attached"
-                    else -> "boot_broadcast"
-                }
+                val source = if (fromUsb) "usb_attached" else "boot_broadcast"
                 Log.w(TAG, "CAMRY_WIRELESS phase=BOOT_GATE_OPENED monoMs=$openedAt source=$source")
             }
-            if (!fromThirdParty) putExtra(ConnectionAnalytics.SOURCE_EXTRA, "boot_auto")
-            else setAction(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+            putExtra(ConnectionAnalytics.SOURCE_EXTRA, "boot_auto")
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         }
         try {
             context.startActivity(launch)
             if (pioneer) bootLaunchDispatched = true
-            thirdPartyBootPending = false
-            if (!fromThirdParty) StartupDiagnosticSnapshot.launchResult(context)
+            StartupDiagnosticSnapshot.launchResult(context)
         } catch (error: RuntimeException) {
-            if (!fromThirdParty) StartupDiagnosticSnapshot.launchResult(context, error)
+            StartupDiagnosticSnapshot.launchResult(context, error)
             Log.w(TAG, "Boot auto-start could not launch DiPlayActivity", error)
         }
     }
@@ -97,16 +87,13 @@ class BootReceiver : BroadcastReceiver() {
     internal companion object {
         const val GATE_OPENED_AT = "camry_boot_gate_mono_ms"
         private const val CHECK_BOOT_GATE = "com.shilapi.xcertplay.CHECK_CAMRY_BOOT_GATE"
-        private const val FROM_THIRD_PARTY = "from_third_party"
         private const val FROM_USB = "from_usb"
         private const val DEADLINE = "deadline"
         private const val READY_AT = "system_ready_mono_ms"
         private const val TAG = "xcertplay-boot"
-        private const val CAMRY_BOOT_HELPER = "com.tencent.mm"
         private const val SURFACE_SETTLE_MILLIS = 5_000L
         private const val BOOT_HOTSPOT_WINDOW_MILLIS = 30_000L
         // BootReceiver and the launcher/Activity entry points run on the main thread.
-        private var thirdPartyBootPending = false
         private var bootBroadcastReceived = false
         private var usbBootRequested = false
         private var bootLaunchDispatched = false
@@ -160,41 +147,17 @@ class BootReceiver : BroadcastReceiver() {
             }
         }
 
-        fun deferEarlyEntry(activity: Activity, intent: Intent): Boolean {
-            if (!DiPlayActivity.isDefaultEntry(intent) || !gateApplies(activity) ||
-                CarPlayBackgroundSession.hasProjection() || !isThirdPartyBootLaunch(activity)) return false
-            val settle = !hasReceivedBootBroadcast(activity)
-            if (launchGateReady(settle)) return false
-            prepareBootAp(activity, "early_launcher")
-            thirdPartyBootPending = true
-            scheduleGateCheck(activity, fromThirdParty = true, settle = settle)
-            return true
-        }
-
-        private fun isThirdPartyBootLaunch(activity: Activity): Boolean = runCatching {
-            // Android 7 records the initiating package even for startActivity without a result.
-            if (Build.VERSION.SDK_INT !in 24..25) return false
-            val token = Activity::class.java.getMethod("getActivityToken").invoke(activity) as IBinder
-            val manager = Class.forName("android.app.ActivityManagerNative").getMethod("getDefault").invoke(null)
-            val caller = Class.forName("android.app.IActivityManager")
-                .getMethod("getLaunchedFromPackage", IBinder::class.java).invoke(manager, token)
-            // The stock desktop can route icon clicks through the OEM app broker.
-            // Only the verified boot helper identifies a known automatic launch.
-            caller == CAMRY_BOOT_HELPER
-        }.getOrDefault(false)
-
-        private fun scheduleGateCheck(context: Context, fromThirdParty: Boolean, deadline: Long = 0,
+        private fun scheduleGateCheck(context: Context, deadline: Long = 0,
                                       fromUsb: Boolean = false, settle: Boolean = false) {
             val now = SystemClock.uptimeMillis()
             val until = if (deadline > 0) deadline else now + 90_000
             val readyAt = if (settle) systemReadyAt else 0L
             if (readyAt == 0L && now >= until) {
-                if (fromThirdParty) thirdPartyBootPending = false
                 Log.w(TAG, "CAMRY_WIRELESS phase=BOOT_GATE_TIMEOUT monoMs=${SystemClock.elapsedRealtime()} uptimeMs=$now")
                 return
             }
             val retry = Intent(context, BootReceiver::class.java).setAction(CHECK_BOOT_GATE)
-                .putExtra(DEADLINE, until).putExtra(FROM_THIRD_PARTY, fromThirdParty)
+                .putExtra(DEADLINE, until)
                 .putExtra(FROM_USB, fromUsb).putExtra(READY_AT, readyAt)
             val delay = if (readyAt > 0) maxOf(0, readyAt + SURFACE_SETTLE_MILLIS - now) else 500L
             if (fromUsb) {
@@ -204,8 +167,8 @@ class BootReceiver : BroadcastReceiver() {
                 earlyGateHandler.postDelayed({ BootReceiver().onReceive(app, retry) }, delay)
                 return
             }
-            // An external launcher request is independent of the user's in-app boot-launch preference.
-            val pending = PendingIntent.getBroadcast(context, if (fromThirdParty) 1 else 0, retry,
+            // A scheduled gate check wakes the receiver until the gate opens or the deadline passes.
+            val pending = PendingIntent.getBroadcast(context, 0, retry,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
             val alarms = context.getSystemService(AlarmManager::class.java)
             val nextCheck = SystemClock.elapsedRealtime() + delay

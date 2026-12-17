@@ -43,7 +43,6 @@
 3. 首次安装建议先阅读[安装教程](https://my.feishu.cn/wiki/DrNzwzq6miBWFUk6t1gcYSVwn3g)。
 4. 建议停车后操作，首次连接时不要同时打开其他 CarPlay 类应用。
 5. 如需方向盘切歌，安装配套的隔离保护包，见 [wecarflow/release](wecarflow/release/)。
-6. 如需开机自启，可使用[开机启动助手](boot-launcher/README.md)，安装前请先阅读其中的注意事项。
 
 ## 安装与首次打开
 
@@ -88,7 +87,7 @@
 ### 开机自启
 
 - 在 DiPlay 设置中开启开机自启。
-- 如需替换车机微信入口来拉起 DiPlay，可使用[开机启动助手](boot-launcher/README.md)。该安装包会占用车机微信入口，且实车开机效果尚未验证，安装前请确认不需要车机微信。
+- 开机自启由 DiPlay 自身完成，无需额外安装其他启动工具。
 
 ### 仪表/HUD 与车速
 
@@ -157,7 +156,6 @@
 | [先锋方向盘切歌](docs/PIONEER_STEERING_WHEEL.md) | 安装、验收与限制 |
 | [先锋 HUD/仪表](docs/PIONEER_NAVIGATION_HUD.md) | 功能说明与验证情况 |
 | [先锋车速](docs/PIONEER_VEHICLE_SPEED.md) | 车速辅助定位说明 |
-| [开机启动助手](boot-launcher/README.md) | 安装包信息与注意事项 |
 | [免责声明](DISCLAIMER.md) | Apple、MFi 与使用风险 |
 
 ## 许可
