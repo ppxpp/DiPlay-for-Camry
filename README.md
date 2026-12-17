@@ -4,6 +4,11 @@
 
 > 本仓库不是上游 DiPlay 官方仓库。上游面向比亚迪等车机的功能说明、下载入口和问题反馈不适用于这里。
 
+<p align="center">
+  <img src="docs/images/camry-a-navigation.jpg" alt="八代半凯美瑞 A 导航车机运行 CarPlay" width="100%">
+</p>
+<p align="center"><sub>八代半凯美瑞 A 导航车机运行 CarPlay</sub></p>
+
 ## 相关链接
 
 - [官网](https://diplay.mgulu.com)
