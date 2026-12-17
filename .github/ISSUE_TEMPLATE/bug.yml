@@ -16,24 +16,37 @@ body:
       description: 在应用内“一键反馈”发送成功后显示；没有发送成功可留空。
       placeholder: "例如：123456"
   - type: textarea
-    id: problem
+    id: details
     attributes:
-      label: 问题描述
-      description: 发生了什么？什么时候开始？能否稳定复现？
+      label: 问题详情
+      description: |
+        请尽量写清楚以下信息：
+        - 问题描述：发生了什么，什么时候开始，能否稳定复现
+        - 故障照片：可直接把车机屏幕、设置页或报错画面的照片拖到本输入框
+        - 复现步骤：按顺序写清楚怎么操作会出现问题
+        - 问题表现：实际发生了什么，和预期有什么不同
+        - 发生时间：尽量精确到分钟
+      placeholder: |
+        问题描述：
+        故障照片：
+        复现步骤：
+        问题表现：
+        发生时间：
     validations:
       required: true
-  - type: textarea
-    id: photos
-    attributes:
-      label: 故障照片（选填）
-      description: 可把车机屏幕、设置页或报错画面的照片直接拖到本输入框。
-      placeholder: "拖入照片后会自动生成图片链接"
-  - type: input
+  - type: dropdown
     id: firmware
     attributes:
       label: 车机固件版本（选填）
-      description: 可在车机设置 → 系统信息 → OSS 中查看；不清楚可留空。
-      placeholder: "例如：NVF-9108ZT ..."
+      description: 可在车机设置 → 系统信息 → OSS 中查看；不清楚可选“我不知道”。
+      options:
+        - "62"
+        - "80"
+        - "132"
+        - "145"
+        - "152"
+        - "其他"
+        - "我不知道"
   - type: input
     id: iphone
     attributes:
@@ -50,21 +63,6 @@ body:
         - 无线
     validations:
       required: true
-  - type: textarea
-    id: steps
-    attributes:
-      label: 复现步骤（选填）
-      description: 请按顺序写清楚操作步骤；偶发问题可写“暂时无法稳定复现”。
-  - type: textarea
-    id: behavior
-    attributes:
-      label: 问题表现（选填）
-      description: 实际发生了什么？和你预期有什么不同？
-  - type: input
-    id: occurred-at
-    attributes:
-      label: 发生时间（选填）
-      description: 尽量精确到分钟，便于用反馈编号或日志定位。
   - type: checkboxes
     id: checks
     attributes:
