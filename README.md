@@ -1,12 +1,20 @@
-# DiPlay 凯美瑞 A 导航适配版
+# DiPlay 八代半凯美瑞 A 导航适配版
 
-让凯美瑞先锋车机使用 CarPlay 的适配版本。保留原车方向盘切歌、声音切换、昼夜模式和爱趣听使用习惯。
+让八代半凯美瑞 A 导航车机使用 CarPlay 的适配版本。保留原车方向盘切歌、声音切换、昼夜模式和爱趣听使用习惯。
 
 > 本仓库不是上游 DiPlay 官方仓库。上游面向比亚迪等车机的功能说明、下载入口和问题反馈不适用于这里。
 
+## 相关链接
+
+- [官网](https://diplay.mgulu.com)
+- [安装教程](https://my.feishu.cn/wiki/DrNzwzq6miBWFUk6t1gcYSVwn3g)
+- [版本历史](https://my.feishu.cn/wiki/X7EIwlNS8iGKwqkOJ76c73dTn2g)
+- [下载页面](https://diplay.mgulu.com/history/)
+
 ## 适用车型
 
-- 丰田凯美瑞先锋车机。
+- **八代半凯美瑞 A 导航车机**。
+- 判断方法：车机内有“车载微信”APP，就是 A 导航；没有车载微信的车机不是 A 导航，本适配版不保证适用。
 - 车机系统为 Android 6.0 及以上。
 - iPhone 无需越狱，但需要支持并开启 CarPlay。
 - 其他车型、其他车机固件未验证，可能无法使用。
@@ -25,10 +33,11 @@
 ## 安装前准备
 
 1. 车机需要允许安装 APK。
-2. 主应用安装包由项目发布渠道提供，源码仓库中不包含签名 APK。
-3. 建议停车后操作，首次连接时不要同时打开其他 CarPlay 类应用。
-4. 如需方向盘切歌，安装配套的隔离保护包，见 [wecarflow/release](wecarflow/release/)。
-5. 如需开机自启，可使用[开机启动助手](boot-launcher/README.md)，安装前请先阅读其中的注意事项。
+2. 从[官网](https://diplay.mgulu.com)或[下载页面](https://diplay.mgulu.com/history/)获取安装包；源码仓库中不包含签名 APK。
+3. 首次安装建议先阅读[安装教程](https://my.feishu.cn/wiki/DrNzwzq6miBWFUk6t1gcYSVwn3g)。
+4. 建议停车后操作，首次连接时不要同时打开其他 CarPlay 类应用。
+5. 如需方向盘切歌，安装配套的隔离保护包，见 [wecarflow/release](wecarflow/release/)。
+6. 如需开机自启，可使用[开机启动助手](boot-launcher/README.md)，安装前请先阅读其中的注意事项。
 
 ## 安装与首次打开
 
@@ -83,6 +92,8 @@
 ## 更新
 
 - 打开应用后在设置或关于页面检查更新。
+- 版本历史：[版本历史](https://my.feishu.cn/wiki/X7EIwlNS8iGKwqkOJ76c73dTn2g)
+- 下载新版本：[下载页面](https://diplay.mgulu.com/history/)
 - 下载完成后由 Android 安装器安装，不会静默安装。
 - 覆盖升级请使用同一来源、同一签名的安装包。
 
