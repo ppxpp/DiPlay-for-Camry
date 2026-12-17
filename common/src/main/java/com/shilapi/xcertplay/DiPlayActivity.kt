@@ -191,7 +191,7 @@ internal object SettingsInformationArchitecture {
 }
 
 /** Upstream DiPlay release this Camry fork is based on, named on the home footer. */
-private const val UPSTREAM_DIPLAY_VERSION = "0.2.21"
+private const val UPSTREAM_DIPLAY_VERSION = "0.2.22"
 
 /** DiAuto's visual language, with a connection flow for an independent CarPlay receiver. */
 class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
