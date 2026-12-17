@@ -2,6 +2,7 @@ package com.shilapi.xcertplay
 
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import android.util.Log
 import java.lang.ref.WeakReference
 
@@ -78,7 +79,7 @@ internal object CarPlayScreen {
         } else {
             append(" open=${screen.javaClass.simpleName} task=${screen.taskId}")
             append(" taskRoot=${runCatching { screen.isTaskRoot }.getOrNull()}")
-            append(" multiWindow=${screen.isInMultiWindowMode}")
+            append(" multiWindow=${if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) screen.isInMultiWindowMode else false}")
             append(" display=${screen.window?.decorView?.display?.displayId}")
         }
     }
