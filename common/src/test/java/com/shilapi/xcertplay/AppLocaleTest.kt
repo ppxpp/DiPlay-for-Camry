@@ -96,4 +96,37 @@ class AppLocaleTest {
         AppLocale.wrap(context)
         assertEquals("en", manager.applicationLocales.toLanguageTags())
     }
+
+    @org.junit.Ignore("Camry fork ships only zh-rCN and English UI")
+    @Test fun koreanIsSelectableOnAndroid13() {
+        AppLocale.save(context, AppLocale.KOREAN)
+        assertEquals("ko", manager.applicationLocales.toLanguageTags())
+        assertEquals(AppLocale.KOREAN, AppLocale.preference(context))
+        assertEquals("한국어", AppLocale.displayName(context, AppLocale.KOREAN))
+        assertSame(context, AppLocale.wrap(context))
+        AppLocale.save(context, AppLocale.SYSTEM)
+        assertTrue(manager.applicationLocales.isEmpty)
+    }
+
+    @org.junit.Ignore("Camry fork ships only zh-rCN and English UI")
+    @Test @Config(sdk = [28, 32])
+    fun koreanWorksOnOlderAndroidAndUsesTranslatedResources() {
+        AppLocale.save(context, AppLocale.KOREAN)
+        val wrapped = AppLocale.wrap(context)
+        assertEquals("ko", wrapped.resources.configuration.locales.toLanguageTags())
+        assertEquals("앱 언어", wrapped.getString(R.string.language_app_language))
+        assertEquals(View.LAYOUT_DIRECTION_LTR, wrapped.resources.configuration.layoutDirection)
+        assertEquals(AppLocale.KOREAN, AppLocale.preference(context))
+    }
+
+    @org.junit.Ignore("Camry fork ships only zh-rCN and English UI")
+    @Test fun turkishIsSelectableOnAndroid13() {
+        AppLocale.save(context, AppLocale.TURKISH)
+        assertEquals("tr", manager.applicationLocales.toLanguageTags())
+        assertEquals(AppLocale.TURKISH, AppLocale.preference(context))
+        assertEquals("Türkçe", AppLocale.displayName(context, AppLocale.TURKISH))
+        assertSame(context, AppLocale.wrap(context))
+        AppLocale.save(context, AppLocale.SYSTEM)
+        assertTrue(manager.applicationLocales.isEmpty)
+    }
 }
