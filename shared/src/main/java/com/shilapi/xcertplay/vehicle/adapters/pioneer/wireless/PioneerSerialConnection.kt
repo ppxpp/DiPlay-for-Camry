@@ -12,7 +12,7 @@ internal class PioneerSerialConnection(
     private val adapter: PioneerAdapter,
     private val cancelled: AtomicBoolean,
     private val log: (String) -> Unit,
-    private val device: PairedDevice,
+    private var device: PairedDevice,
 ) : Closeable {
     private val adaptationAuthorized=com.shilapi.xcertplay.pioneer.CamryAdaptation.enabled()
     private val binder=PioneerBinder(log)
@@ -110,6 +110,18 @@ internal class PioneerSerialConnection(
         owned = false
     }
 
+    private fun refreshStableDevice() {
+        val ready = PioneerBluetoothReadiness.awaitStable(
+            adapter,
+            device.address,
+            cancelled::get,
+            log,
+            timeoutMillis = 30_000L,
+        )
+        device = ready.device
+        log("目标手机连接稳定：kind=${ready.kind.name} profiles=${ready.profiles}")
+    }
+
     private fun profileConflict(message: String): Nothing =
         throw com.shilapi.xcertplay.network.WirelessStartupException(
             com.shilapi.xcertplay.network.WirelessStartupFailure.BLUETOOTH_CONFIGURATION_CONFLICT,
@@ -124,12 +136,14 @@ internal class PioneerSerialConnection(
         try {
             check(idle()) { "存在占用串口；仅允许从全部端口空闲开始" }
             val paired = adapter.paired()
-            check(paired.any { it.handle == device.handle && it.address == device.address }) {
+            check(paired.any { PioneerBlueforceNative.sameAddress(it.address, device.address) }) {
                 "目标配对已变化"
             }
             clearForeignAppleSerialProfiles(paired)
             check(idle()) { "清理非目标手机 Apple 串口后 index0 仍被占用" }
+            refreshStableDevice()
             ensureSelectedPhoneAppleSerial()
+            refreshStableDevice()
             check(adapter.query("getSppEnableApple") == true) { "系统 Apple 串口开关关闭；未修改全局开关" }
             check(idle()) { "连接前串口已被占用" }
             check(!cancelled.get()) { "测试已停止" }
@@ -166,7 +180,9 @@ internal class PioneerSerialConnection(
                 // phone's profile changes. Re-establish both invariants before retry.
                 clearForeignAppleSerialProfiles(adapter.paired())
                 check(idle()) { "重新清理非目标手机 Apple 串口后 index0 仍被占用" }
+                refreshStableDevice()
                 ensureSelectedPhoneAppleSerial()
+                refreshStableDevice()
                 owned = true
                 check(binder.startCandidate() == listOf(0)) { "index0 重连未受理" }
                 cacheReady = runCatching {
