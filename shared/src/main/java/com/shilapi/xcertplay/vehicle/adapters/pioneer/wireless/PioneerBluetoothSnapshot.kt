@@ -29,10 +29,12 @@ internal class PioneerBluetoothSnapshot(private val log: (String) -> Unit = {},
                     }
                     budget()
                     val profiles = reader.read(80, handle) { reply -> check(reply.dataAvail() == 4); reply.readInt() }
+                    val configured = reader.read(81, handle) { reply -> check(reply.dataAvail() == 4); reply.readInt() }
                     check(connected != null && profiles != null)
                     val selected = PioneerBlueforceNative.sameAddress(address, target.orEmpty())
                     seenTarget = seenTarget || selected
                     appendLine("device=${index + 1} selected=$selected deviceConnected=$connected connectedProfiles=$profiles " +
+                        "configuredProfiles=$configured appleSerial=${configured?.let { PioneerAppleSerialProfilePolicy.hasAppleSerial(it) }} " +
                         "profileReady=${connected != null && profiles != null && ready(connected, profiles)}")
                 }
                 appendLine("targetPresent=$seenTarget status=complete")
