@@ -15,14 +15,15 @@ class UsbChargingCurrentTest {
 
     @Test fun chargingOptionsKeepTheirExistingValues() {
         assertEquals(CarPlayRuntimeConfig.DEFAULT_AVAILABLE_CURRENT_MILLI_AMPS, UsbChargingCurrent.LOW.milliAmps)
-        assertEquals(listOf(2400, 1500, 500), UsbChargingCurrent.entries.map { it.milliAmps })
+        assertEquals(listOf(2400, 1500, 1000, 500), UsbChargingCurrent.entries.map { it.milliAmps })
     }
 
     @Test fun storedValuesAreStableKeysAndUnknownOnesFallBackToReduced() {
-        assertEquals(listOf("normal", "reduced", "low"), UsbChargingCurrent.entries.map { it.key })
+        assertEquals(listOf("normal", "reduced", "medium", "low"), UsbChargingCurrent.entries.map { it.key })
+        assertEquals(UsbChargingCurrent.MEDIUM, UsbChargingCurrent.fromKey("medium"))
         assertEquals(UsbChargingCurrent.REDUCED, UsbChargingCurrent.fromKey(null))
         assertEquals(UsbChargingCurrent.REDUCED, UsbChargingCurrent.fromKey("2"))
-        assertEquals(UsbChargingCurrent.REDUCED, UsbChargingCurrent.fromKey("one_amp"))
+        assertEquals(UsbChargingCurrent.REDUCED, UsbChargingCurrent.fromKey("custom"))
     }
 
     @Test fun theChoiceIsSavedAndDefaultsToReduced() {
@@ -35,5 +36,9 @@ class UsbChargingCurrentTest {
         AirPlayPersistence.saveUsbChargingCurrent(context, UsbChargingCurrent.REDUCED)
         assertEquals(1500, AirPlayPersistence.loadUsbChargingCurrent(context).milliAmps)
         assertEquals(UsbChargingCurrent.REDUCED, UsbChargingCurrent.fromKey("reduced"))
+        AirPlayPersistence.saveUsbChargingCurrent(context, UsbChargingCurrent.MEDIUM)
+        assertEquals(UsbChargingCurrent.MEDIUM, AirPlayPersistence.loadUsbChargingCurrent(context))
+        AirPlayPersistence.saveUsbChargingCurrent(context, UsbChargingCurrent.LOW)
+        assertEquals(UsbChargingCurrent.LOW, AirPlayPersistence.loadUsbChargingCurrent(context))
     }
 }

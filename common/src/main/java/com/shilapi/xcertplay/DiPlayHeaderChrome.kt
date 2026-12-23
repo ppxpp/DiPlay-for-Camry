@@ -267,21 +267,3 @@ internal class SettingButton(
         )
     }
 }
-
-internal fun alignedTextCentreY(
-    view: TextView,
-    text: CharSequence,
-    bounds: Rect,
-    drawingBaseline: Int = view.baseline,
-): Float {
-    if (usesChineseGlyphAlignment(ConfigurationCompat.getLocales(view.resources.configuration)[0]!!.language, text)) {
-        val value = text.toString()
-        view.paint.getTextBounds(value, 0, value.length, bounds)
-        return drawingBaseline + (bounds.top + bounds.bottom) / 2f
-    }
-    val metrics = view.paint.fontMetrics
-    return drawingBaseline + (metrics.ascent + metrics.descent) / 2f
-}
-
-internal fun usesChineseGlyphAlignment(language: String, text: CharSequence): Boolean =
-    language == "zh" && text.isNotBlank() && text.none { it in 'A'..'Z' || it in 'a'..'z' }

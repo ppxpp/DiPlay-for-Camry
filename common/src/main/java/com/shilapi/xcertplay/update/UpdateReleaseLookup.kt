@@ -27,6 +27,12 @@ internal sealed interface UpdateLookupResult {
     ) : UpdateLookupResult
 }
 
+/**
+ * The lookup worked and found no release newer than the installed build. A download that meets this
+ * reports "up to date"; it is told apart by type, never by comparing a translated message.
+ */
+internal class NoNewerReleaseException : IOException("No newer release")
+
 internal object UpdateReleaseLookup {
     fun latest(
         installedVersionCode: Long,

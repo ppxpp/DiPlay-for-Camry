@@ -32,6 +32,10 @@ internal class NavigationOutputWorker(name: String, private val clearOutput: () 
         retained.forEach { executor.execute(it) }
     }
 
+    /** Started and not cleared since: a session sends this output its frames. */
+    val running: Boolean
+        @Synchronized get() = accepting
+
     @Synchronized fun start(initialize: () -> Unit) {
         if (accepting) return
         accepting = true

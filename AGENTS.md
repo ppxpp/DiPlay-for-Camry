@@ -79,11 +79,12 @@ Ask which goal the driver has when they look for the setting. Use the first row 
 
 | Category | Put a setting here when it controls… | Examples |
 | --- | --- | --- |
-| Connection | how the iPhone connects and how DiPlay starts | connection setup, connect on open, start with the car, USB permissions, car hotspot automation, iPhone choice, Android permissions |
+| Connection | how the iPhone connects and how DiPlay starts | connection setup, connect on open, start with the car, USB permissions, car hotspot automation, iPhone choice |
+| Permissions | which grants DiPlay holds and how to fix a missing one | modify system settings, draw over other apps, accessibility, app permissions, local ADB approval |
 | Display | how CarPlay looks on the head-unit screen | day/night mode, picture, size, resolution, frame rate, dock, system bars, multi-window resolution |
 | Audio | what the driver hears | media and navigation streams, music buffer |
-| Navigation | location and turn-by-turn guidance | location to iPhone, BYD HUD and cluster guidance |
-| Vehicle | how CarPlay fits this car and its driver | driving side, wheel keys (Siri, BYD joystick and map zoom), car button, gestures that conflict with the head unit |
+| Navigation | location and turn-by-turn guidance | location to iPhone, Camry HUD and cluster guidance |
+| Vehicle | how CarPlay fits this car and its driver | driving side, wheel keys (Siri, vehicle joystick and map zoom), car button, gestures that conflict with the head unit |
 | Diagnostics | troubleshooting evidence | diagnostic reports |
 | Advanced | experimental, firmware-specific or risky behavior | dashboard map, split screen, screen rotation, side panel, HEVC video, audio focus, audio channel mapping, buffered music, vehicle data |
 | Overview | nothing new | see "Overview" below |
@@ -93,8 +94,8 @@ A control that fixes a common problem and is safe at its default (for example th
 Exception: a gated control that only its own audience sees, and that completes an everyday goal, stays in that goal's category.
 Example: auto car hotspot needs ADB but appears only for car-hotspot users, so it is in Connection.
 
-Mark an experimental setting or card with the title suffix ` (experimental)`, never `· experimental`, a dash, or an `Experimental …` prefix.
-Each locale MUST use its existing form: `(تجريبي)`, `(experimental)`, `(sperimentale)`, `(экспериментально)`, `(експериментально)`, `(deneysel)`, `（实验性）`, `（實驗性）`, `（実験的機能）`, `(실험 기능)`.
+Mark an experimental setting or card with the title suffix ` (experimental)` in English and `（实验性）` in Simplified Chinese, never `· experimental`, a dash, or an `Experimental …` prefix.
+This Camry repository ships only English and Simplified Chinese resources. `SettingsTranslationsTest` enforces the Simplified Chinese suffix.
 
 ### Add the code
 
@@ -109,8 +110,8 @@ Each locale MUST use its existing form: `(تجريبي)`, `(experimental)`, `(sp
    A setting that only takes effect at the next connection MUST call `markReconnectNeeded()` after it saves.
    This shows the "Reconnect now" bar. It MUST NOT drop a running session without the driver's consent.
    Reconnect at once (`reconnectIfRunning()`) only after a dialog button that says "Apply and reconnect", or when the description says that the change reconnects CarPlay.
-6. Add each new string to `common/src/main/res/values/` and to every `values-xx` locale folder.
-   New Settings copy SHOULD use the `settings_` prefix. `SettingsTranslationsTest` fails when a `settings_*` string has no translation.
+6. Add each new string to `common/src/main/res/values/` and `common/src/main/res/values-zh-rCN/`.
+   New Settings copy SHOULD use the `settings_` prefix. `SettingsTranslationsTest` fails when a `settings_*` string has no Simplified Chinese translation.
 7. A control that opens a choice uses `button()` with the text `"Title · Value"`.
    That form renders as a setting row with the value and a chevron, and Search indexes the title.
 8. When you move a control between categories, update `AdaptiveSettingsUiTest.settingsLiveWhereDriversLookForThem`.
