@@ -23,9 +23,16 @@ class Iap2RouteGuidanceSubscriptionTest {
             Iap2IdentificationClient.identificationInformation(config).payload,
         ).asList()
         val component = Iap2ParameterList.parse(parameters.single { it.id == 30 }.payload).asList()
+        assertEquals(listOf(0, 1, 2, 3, 4, 5, 6, 7, 8), component.map { it.id })
         assertArrayEquals(byteArrayOf(0, 42), component.single { it.id == 0 }.payload)
         assertArrayEquals("RouteGuidance\u0000".encodeToByteArray(), component.single { it.id == 1 }.payload)
+        assertArrayEquals(byteArrayOf(0, 64), component.single { it.id == 2 }.payload)
+        assertArrayEquals(byteArrayOf(0, 64), component.single { it.id == 3 }.payload)
+        assertArrayEquals(byteArrayOf(0, 64), component.single { it.id == 4 }.payload)
+        assertArrayEquals(byteArrayOf(0, 128.toByte()), component.single { it.id == 5 }.payload)
         assertArrayEquals(byteArrayOf(0, 8), component.single { it.id == 6 }.payload)
+        assertArrayEquals(byteArrayOf(0, 64), component.single { it.id == 7 }.payload)
+        assertArrayEquals(byteArrayOf(0, 8), component.single { it.id == 8 }.payload)
     }
 
     @Test
@@ -37,5 +44,6 @@ class Iap2RouteGuidanceSubscriptionTest {
             byteArrayOf(0, 6, 0, 0, 0, 42, 0, 4, 0, 1, 0, 4, 0, 2),
             frame.payload,
         )
+        assertArrayEquals(frame.encodedFrame(), Iap2ControlMessages.startRouteGuidanceUpdates().encodedFrame())
     }
 }
