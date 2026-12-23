@@ -72,6 +72,22 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+      - name: Restore Robolectric Android jars
+        id: robolectric-sdks
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.m2/repository/org/robolectric/android-all-instrumented
+          key: robolectric-sdks-${{ hashFiles('gradle/robolectric-sdks.sha512') }}
+      - name: Check Robolectric Android jars and download missing ones
+        timeout-minutes: 10
+        run: python3 scripts/fetch_robolectric_sdks.py
+      # Pull requests read the cache from main. A copy for each pull request would fill the cache quota.
+      - name: Save Robolectric Android jars
+        if: github.event_name != 'pull_request' && steps.robolectric-sdks.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ~/.m2/repository/org/robolectric/android-all-instrumented
+          key: ${{ steps.robolectric-sdks.outputs.cache-primary-key }}
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -100,19 +116,6 @@ jobs:
           } > .signing/signing.properties
           chmod 600 .signing/signing.properties
       - uses: gradle/actions/setup-gradle@v4
-      - name: Prefetch Robolectric SDKs prone to rate limiting
-        run: |
-          for version in 13-robolectric-9030017-i7 14-robolectric-10818077-i7; do
-            artifact="org/robolectric/android-all-instrumented/$version"
-            jar="android-all-instrumented-$version.jar"
-            dest="$HOME/.m2/repository/$artifact"
-            mkdir -p "$dest"
-            url="https://repo.maven.apache.org/maven2/$artifact/$jar"
-            curl --fail --silent --show-error --location --retry 5 --retry-max-time 120 "$url.sha512" -o "$dest/$jar.sha512"
-            curl --fail --silent --show-error --location --retry 5 --retry-max-time 120 "$url" -o "$dest/$jar.tmp"
-            (cd "$dest" && printf '%s  %s\n' "$(cat "$jar.sha512")" "$jar.tmp" | sha512sum --check)
-            mv "$dest/$jar.tmp" "$dest/$jar"
-          done
       - name: Run selected unit tests
         env:
           GRADLE_TASKS: ${{ needs.scope.outputs.tests }}
@@ -120,6 +123,9 @@ jobs:
         run: |
           read -r -a tasks <<< "$GRADLE_TASKS"
           ./gradlew -PdiplaySourceOnly=true --build-cache "${tasks[@]}" --stacktrace
+      - name: Report Robolectric jars that are not in the list
+        if: always()
+        run: python3 scripts/fetch_robolectric_sdks.py --report-unlisted
       - name: Test reports
         if: always()
         uses: actions/upload-artifact@v4

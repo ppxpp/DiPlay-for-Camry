@@ -29,9 +29,18 @@ data class AirPlayDeviceInfo(
 
 /** Session lifecycle and command callbacks for the driver/UI layer. */
 interface AirPlaySessionListener {
+    /** Explicit, live opt-in. A negotiated video stream alone does not lift the ordinary body cap. */
+    fun allowsLargeVideoResources(session: AirPlaySession): Boolean = false
+    /** A bounded video body was discarded; no request ID can be decoded from its missing body. */
+    fun onVideoResourceRejected(session: AirPlaySession, streamId: Long, reason: String, bodyBytes: Int) {}
     fun onTcpAccepted(event: AirPlayTcpAccepted) {}
     fun onSessionActive(session: AirPlaySession) {}
     fun onSessionEnded(session: AirPlaySession) {}
+    /**
+     * After the session SETUP the iPhone waited for its event connection in vain and closed the control connection.
+     * Called on the control thread, which holds no lock, before [onSessionEnded].
+     */
+    fun onEventConnectionMissing(session: AirPlaySession) {}
     fun onVideoFrameRendered(session: AirPlaySession) {}
     /** First decoded frame released to this screen's Surface; not a physical display timestamp. */
     fun onScreenFrameOutput(session: AirPlaySession, type: Int) {}
@@ -43,6 +52,8 @@ interface AirPlaySessionListener {
     fun onCommand(session: AirPlaySession, type: String, params: Map<String, Any?>) {}
     /** Video in car: a playback message on a remote control session (X-Apple-StreamID). */
     fun onRemoteControlMessage(session: AirPlaySession, streamId: Long, message: Map<String, Any?>) {}
+    /** Video in car: the iPhone tore down one remote control session; CarPlay goes on. */
+    fun onRemoteControlStreamEnded(session: AirPlaySession, streamId: Long) {}
     /** Video in car: requestUI "videoplayback:", the iPhone asks the car to show its video player. */
     fun onVideoPlaybackUiRequested(session: AirPlaySession) {}
     /** False when this listener drops "TRACE " lines: the session then skips building their hex dumps. */
@@ -69,6 +80,16 @@ interface AirPlayMediaHandler {
     fun onSetupResponseSent(session: AirPlaySession) {}
     /** duckAudio (true) and unduckAudio (false): the iPhone marks the start and end of a navigation prompt. */
     fun onAudioDuck(session: AirPlaySession, ducked: Boolean) {}
+    /**
+     * False while no screen is attached that could show the main screen's frames, e.g. while CarPlay
+     * is hidden behind another app. No frame can then render to prove that a session works.
+     */
+    fun hasMainScreenOutput(): Boolean = true
+    /**
+     * How many times a screen for the main screen has been attached; it only grows. A change shows that
+     * one was attached in between, even if CarPlay was hidden again before [hasMainScreenOutput] was asked.
+     */
+    fun mainScreenOutputAttachments(): Long = 0L
 }
 
 /**
@@ -89,9 +110,11 @@ class AirPlaySession(
     internal val pairSetup = PairSetup(identity, pairings)
     internal val pairVerify = PairVerify(identity, pairings)
     internal var cipher: ControlCipher? = null
+    internal var controlBodyBudget = ControlBodyBudget.shared
     internal var encBuf = ByteArray(0)
     internal var deviceBtMac = ""
     internal val activeStreams = linkedSetOf<Int>()
+    @Volatile private var videoControlStreamIds: Set<Long> = emptySet()
 
     /** Counts the iPhone's cluster stream setups; 0 while no cluster stream is up. */
     @Volatile var clusterStream = 0
@@ -101,12 +124,25 @@ class AirPlaySession(
     @Volatile private var mainFrameRendered = false
     // Activity 重建后仍可判断当前会话的中控主视频是否已经出帧。
     val hasRenderedMainFrame: Boolean get() = mainFrameRendered && !closed.get()
+    @Volatile private var audioReceived = false
+    /** The iPhone sent decrypted main audio (music, calls, prompts, Siri; types 100, 102, 103) on this session. */
+    val hasReceivedAudio: Boolean get() = audioReceived && !closed.get()
+    @Volatile private var mainVideoReceived = false
+    /**
+     * The iPhone sent a decrypted main-screen frame (type 110) on this session. The stream's codec configuration
+     * and its keepalives, all that the stuck iPhones in #975 and #249 send on it, do not count.
+     */
+    val hasReceivedMainVideo: Boolean get() = mainVideoReceived && !closed.get()
 
     private val closed = AtomicBoolean(false)
     internal val isClosed: Boolean get() = closed.get()
     private val notified = AtomicBoolean(false)
     private val transportFailureReported = AtomicBoolean(false)
     private var eventServer: ServerSocket? = null
+    /** The event port SETUP gave the iPhone, 0 before that. Kept, like the two below, after teardown. */
+    @Volatile private var eventPort = 0
+    @Volatile private var eventPortOpenedNanos = 0L
+    @Volatile private var eventConnectionArrived = false
     private var eventSocket: Socket? = null
     private var eventCipher: ControlCipher? = null
     private var eventCseq = 0
@@ -204,6 +240,16 @@ class AirPlaySession(
         }
     }
 
+    /** Called for every decrypted audio packet, so it only writes the first time. */
+    internal fun noteAudioReceived() {
+        if (!audioReceived) audioReceived = true
+    }
+
+    /** Called for every decrypted main-screen frame, so it only writes the first time. */
+    internal fun noteMainVideoReceived() {
+        if (!mainVideoReceived) mainVideoReceived = true
+    }
+
     internal fun logTrace(message: String) = trace { message }
 
     fun start() {
@@ -215,6 +261,7 @@ class AirPlaySession(
 
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
+        videoControlStreamIds = emptySet()
         mainScreenToken = null
         clearClusterContent()
         safeClose(socket)
@@ -440,6 +487,11 @@ class AirPlaySession(
             true
         } catch (error: Exception) {
             Log.w(TAG, "airplay event command failed type=${command["type"]}", error)
+            // A write that fails because the session is already closing, or because the event reader has
+            // just let go of this socket after its own end, is a consequence, not a reason.
+            if (!closed.get() && eventSocket === socket) {
+                reportLog(StreamEndDiagnostics.eventCommandFailed(command["type"], error))
+            }
             pioneerTransportFailed("event-write", error)
             close()
             false
@@ -481,6 +533,11 @@ class AirPlaySession(
         sendHidReport(AirPlayHid.MEDIA_HID_UID, AirPlayHid.mediaReport(index))
         sendHidReport(AirPlayHid.MEDIA_HID_UID, AirPlayHid.mediaReport(0))
     }
+
+    /** Presses [index] and keeps it down until [releaseMedia]; the iPhone seeks while Fast Forward or Rewind is held. */
+    fun holdMedia(index: Int) = sendHidReport(AirPlayHid.MEDIA_HID_UID, AirPlayHid.mediaReport(index))
+
+    fun releaseMedia() = sendHidReport(AirPlayHid.MEDIA_HID_UID, AirPlayHid.mediaReport(0))
 
     fun sendTelephony(index: Int) {
         sendHidReport(AirPlayHid.TELEPHONY_HID_UID, AirPlayHid.telephonyReport(index))
@@ -554,14 +611,20 @@ class AirPlaySession(
         com.shilapi.xcertplay.network.TcpLiveness.configure(socket) { debugLog(it) }
         val input = BufferedInputStream(socket.getInputStream())
         val output = BufferedOutputStream(socket.getOutputStream())
-        var accumulated = ByteArray(0)
+        val controlReader = ControlMessageReader(
+            ::videoResourceStreams, controlBodyBudget, log = { debugLog(it) },
+            allowsLargeVideoResources = { listener.allowsLargeVideoResources(this) },
+        )
+        var closedByIphone = false
         val buffer = ByteArray(READ_CHUNK_BYTES)
         var closeReason = "session closed"
+        var refusalReported = false
         try {
             while (!closed.get()) {
                 val count = input.read(buffer)
                 if (count < 0) {
                     closeReason = "peer EOF"
+                    closedByIphone = true
                     break
                 }
                 var plaintext = buffer.copyOf(count)
@@ -578,67 +641,86 @@ class AirPlaySession(
                     encBuf = decrypted.rest
                     plaintext = decrypted.data
                 }
-                accumulated += plaintext
-                val parsed = RtspMessage.parseMessages(accumulated)
-                accumulated = parsed.rest
+                val requests = controlReader.feed(plaintext)
                 var setupAnswered = false
                 val answeredStages = mutableListOf<String>()
-                for (request in parsed.messages) {
-                    val cseq = request.headers["cseq"] ?: "-"
-                    val path = request.path.lowercase()
-                    val showInDebugOverlay =
-                        !path.endsWith("/feedback") &&
-                            !(request.method == "POST" && path.endsWith("/command"))
-                    debugLog(
-                        "airplay rx ${request.method} ${request.path} cseq=$cseq body=${request.body.size}",
-                        showInDebugOverlay,
-                    )
-                    if (showInDebugOverlay) debugLog(
-                        AirPlayControlDiagnostics.request(request.method, request.path, request.body.size),
-                        false,
-                    )
-                    trace {
-                        "airplay control rx headers=${request.headers} " +
-                            "bodyHex=${request.body.toHex()}"
-                    }
-                    val handlingStarted = System.nanoTime()
-                    val response = try {
-                        handle(request)
-                    } catch (error: Exception) {
-                        Log.e(
-                            TAG,
-                            "airplay handler failed ${request.method} ${request.path} cseq=$cseq",
-                            error,
+                try {
+                    for (request in requests) {
+                        val cseq = request.headers["cseq"] ?: "-"
+                        val path = request.path.lowercase()
+                        val showInDebugOverlay =
+                            !path.endsWith("/feedback") &&
+                                !(request.method == "POST" && path.endsWith("/command"))
+                        debugLog(
+                            "airplay rx ${request.method} ${request.path} cseq=$cseq body=${request.body.size}",
+                            showInDebugOverlay,
                         )
-                        RtspMessage.Response(status = 500)
-                    }
-                    if (request.method == "RECORD" || path.endsWith("/info") || path.endsWith("/pair-verify")) {
-                        val stage = when {
-                            request.method == "RECORD" -> "record"
-                            path.endsWith("/info") -> "info"
-                            else -> "pair-verify"
+                        if (showInDebugOverlay) debugLog(
+                            AirPlayControlDiagnostics.request(request.method, request.path, request.body.size),
+                            false,
+                        )
+                        trace {
+                            if (request.videoResource) "airplay video control rx stream=${request.headers["x-apple-streamid"]} bodyBytes=${request.body.size}"
+                            else "airplay control rx headers=${request.headers} " +
+                                "bodyHex=${request.body.toHex()}"
                         }
-                        com.shilapi.xcertplay.pioneer.PioneerDiagnostics.record(diagnosticSession, "control-handler-$stage", System.nanoTime()-handlingStarted)
-                        if ((response.status ?: 200) in 200..299 && (stage != "pair-verify" || pairVerify.controlKeys != null)) answeredStages.add("$stage-response-flushed")
+                        val handlingStarted = System.nanoTime()
+                        val response = try {
+                            // activeCipher, not cipher: a request read together with pair-verify M3 also arrived in clear.
+                            if (activeCipher == null && needsPairVerify(request)) {
+                                // The report gets the first one only, so a peer that keeps asking cannot fill it.
+                                debugLog(
+                                    AirPlayControlDiagnostics.request(request.method, request.path, request.body.size) +
+                                        " refused before pair-verify",
+                                    !refusalReported,
+                                )
+                                refusalReported = true
+                                RtspMessage.Response(status = STATUS_AUTHORIZATION_REQUIRED)
+                            } else {
+                                handle(request)
+                            }
+                        } catch (error: OutOfMemoryError) {
+                            if (!request.videoResource) throw error
+                            debugLog("video resource rejected reason=heap_pressure")
+                            RtspMessage.Response(status = 200)
+                        } catch (error: Exception) {
+                            Log.e(
+                                TAG,
+                                "airplay handler failed ${request.method} ${request.path} cseq=$cseq",
+                                error,
+                            )
+                            RtspMessage.Response(status = 500)
+                        }
+                        if (request.method == "RECORD" || path.endsWith("/info") || path.endsWith("/pair-verify")) {
+                            val stage = when {
+                                request.method == "RECORD" -> "record"
+                                path.endsWith("/info") -> "info"
+                                else -> "pair-verify"
+                            }
+                            com.shilapi.xcertplay.pioneer.PioneerDiagnostics.record(diagnosticSession, "control-handler-$stage", System.nanoTime()-handlingStarted)
+                            if ((response.status ?: 200) in 200..299 && (stage != "pair-verify" || pairVerify.controlKeys != null)) answeredStages.add("$stage-response-flushed")
+                        }
+                        debugLog(
+                            "airplay tx status=${response.status ?: 200} cseq=$cseq body=${response.body.size}",
+                            showInDebugOverlay,
+                        )
+                        if (showInDebugOverlay) debugLog(
+                            "airplay control response status=${response.status ?: 200} contentBytes=${response.body.size}",
+                            false,
+                        )
+                        val wire = RtspMessage.buildResponse(request, response)
+                        trace { "airplay control tx wireHex=${wire.toHex()}" }
+                        output.write(cipher?.encrypt(wire) ?: wire)
+                        if (request.method == "SETUP" && (response.status ?: 200) in 200..299) setupAnswered = true
+                        if (cipher == null && pairVerify.controlKeys != null) {
+                            val keys = pairVerify.controlKeys!!
+                            cipher = ControlCipher(keys.readKey, keys.writeKey)
+                            debugLog("airplay control encryption enabled")
+                            // Drops a request that began in clear. The iPhone's encrypted bytes must not finish it.
+                            controlReader.close()
+                        }
                     }
-                    debugLog(
-                        "airplay tx status=${response.status ?: 200} cseq=$cseq body=${response.body.size}",
-                        showInDebugOverlay,
-                    )
-                    if (showInDebugOverlay) debugLog(
-                        "airplay control response status=${response.status ?: 200} contentBytes=${response.body.size}",
-                        false,
-                    )
-                    val wire = RtspMessage.buildResponse(request, response)
-                    trace { "airplay control tx wireHex=${wire.toHex()}" }
-                    output.write(cipher?.encrypt(wire) ?: wire)
-                    if (request.method == "SETUP" && (response.status ?: 200) in 200..299) setupAnswered = true
-                    if (cipher == null && pairVerify.controlKeys != null) {
-                        val keys = pairVerify.controlKeys!!
-                        cipher = ControlCipher(keys.readKey, keys.writeKey)
-                        debugLog("airplay control encryption enabled")
-                    }
-                }
+                } finally { requests.forEach { it.close() } }
                 val flushStarted = System.nanoTime()
                 output.flush()
                 com.shilapi.xcertplay.pioneer.PioneerDiagnostics.record(diagnosticSession, "control-response-flush", System.nanoTime()-flushStarted)
@@ -652,9 +734,30 @@ class AirPlaySession(
             closeReason = "control I/O failed: ${error.message ?: error.javaClass.simpleName}"
             if (!closed.get()) Log.e(TAG, "airplay $closeReason", error)
         } finally {
-            debugLog("airplay control closing reason=$closeReason activeStreams=$activeStreams")
+            controlReader.close()
+            debugLog("airplay control closing reason=$closeReason activeStreams=$activeStreams videoConfigured=${config.videoInCar} controlEncrypted=${cipher != null} videoStreams=$videoControlStreamIds")
+            reportMissingEventConnection(closedByIphone)
             close()
         }
+    }
+
+    /**
+     * The control cipher exists only after the controller proved its key in pair-verify M3, so a request
+     * that arrives in clear comes from a peer nobody has authenticated. Everything that changes the session
+     * needs that proof. An iPhone sends all of it encrypted: the event channel and every media stream take
+     * their keys from pair-verify, so no session works without it.
+     *
+     * Pairing, the static device info and auth-setup are answered in clear. auth-setup proves this accessory
+     * to the iPhone and changes nothing in the session. Reports show it encrypted from iOS 15 on, but none
+     * shows when iOS 14 and older send it, and iOS 12 is known to connect over Wi-Fi (#509). A request that
+     * [handle] ignores keeps its empty 200 for the same reason.
+     *
+     * Add every request that [handle] learns to act on here.
+     */
+    private fun needsPairVerify(request: RtspMessage.Request): Boolean {
+        val path = request.path.lowercase()
+        return request.method in SESSION_METHODS || request.method in BUFFERED_AUDIO_METHODS ||
+            path.endsWith("/feedback") || RtspMessage.isCommandPath(request.path)
     }
 
     private fun handle(request: RtspMessage.Request): RtspMessage.Response {
@@ -733,7 +836,7 @@ class AirPlaySession(
                     body = BplistCodec.encode(info),
                 )
             }
-            request.method == "POST" && path.endsWith("/command") -> handleCommand(request)
+            request.method == "POST" && RtspMessage.isCommandPath(request.path) -> handleCommand(request)
             request.method == "POST" && path.endsWith("/feedback") -> {
                 val body = media.onFeedback(this)
                 if (body == null) {
@@ -760,7 +863,11 @@ class AirPlaySession(
 
     private fun debugLog(message: String, uiVisible: Boolean = true) {
         Log.i(TAG, message)
-        if (!uiVisible) return
+        if (uiVisible) reportLog(message)
+    }
+
+    /** The report half of [debugLog], for a line whose logcat entry already carries the stack trace. */
+    private fun reportLog(message: String) {
         try {
             listener.onDebugLog(message)
         } catch (error: Exception) {
@@ -798,7 +905,8 @@ class AirPlaySession(
         val deviceId = string(dict["deviceID"])
         val wifiMac = string(dict["macAddress"]).lowercase()
         val model = string(dict["model"])
-        debugLog(AirPlayPeerDiagnostics.summary(model, string(dict["osVersion"]), string(dict["sourceVersion"])))
+        debugLog(AirPlayPeerDiagnostics.summary(model, string(dict["osVersion"]), string(dict["sourceVersion"]),
+            string(dict["osBuildVersion"])))
         if (deviceId.isNotEmpty()) deviceBtMac = deviceId
         if (name.isNotEmpty() || deviceId.isNotEmpty() || wifiMac.isNotEmpty()) {
             listener.onDeviceInfo(this, AirPlayDeviceInfo(name, deviceId, wifiMac, model))
@@ -812,6 +920,7 @@ class AirPlaySession(
         if (dict["keepAliveLowPower"] == true || dict["keepAliveLowPower"] == 1L) {
             response["keepAlivePort"] = openKeepAlive()
         }
+        debugLog(StreamEndDiagnostics.sessionPorts(response["eventPort"], response["timingPort"], response["keepAlivePort"]))
         val features = setupEnabledFeatures(config, dict["features"] as? List<*>)
         val videoPlaybackEnabled = VideoInCar.FEATURE in features
         val videoDelivery = videoPlaybackAvailability.setFeatureEnabled(videoPlaybackEnabled)
@@ -866,7 +975,11 @@ class AirPlaySession(
                     }
                 }
                 STREAM_TYPE_DATA -> {
+                    val uuid = (stream["clientTypeUUID"] as? String)?.uppercase()
+                    val videoControl = config.videoInCar && uuid in VideoInCar.REMOTE_CONTROL_UUIDS &&
+                        (stream["controlType"] as? Number)?.toInt() == 1
                     val streamResponse = media.onDataStream(this, stream)
+                    if (videoControl && streamResponse != null) debugLog(VideoControlEvidence.setup(stream, streamResponse))
                     debugLog(
                         "airplay data stream type=$type accepted=${streamResponse != null} " +
                             "dataPort=${streamResponse?.get("dataPort") ?: "none"}",
@@ -874,6 +987,17 @@ class AirPlaySession(
                     if (streamResponse != null) {
                         activeStreams.add(type)
                         result.add(streamResponse)
+                        val id = (streamResponse["streamID"] as? Number)?.toLong()
+                        if (videoControl && id != null && id > 2) {
+                            // The cap bounds the registry only. A stream is never refused for it: video would stop opening
+                            // until CarPlay reconnects. The iPhone tears each stream down by id; a leftover makes the oldest id go.
+                            val tracked = (videoControlStreamIds + id).toList()
+                            if (tracked.size > MAX_VIDEO_CONTROL_STREAMS) {
+                                debugLog("video resource stream forgotten id=${tracked.first()} reason=stream_limit")
+                            }
+                            videoControlStreamIds = tracked.takeLast(MAX_VIDEO_CONTROL_STREAMS).toSet()
+                            debugLog("video resource stream registered id=$id")
+                        }
                     }
                 }
                 else -> debugLog("airplay unsupported stream type=$type")
@@ -882,10 +1006,28 @@ class AirPlaySession(
         return result
     }
 
+    private fun videoResourceStreams(): Set<Long> =
+        if (cipher != null && config.videoInCar) videoControlStreamIds else emptySet()
+
     private fun handleCommand(request: RtspMessage.Request): RtspMessage.Response {
+        val streamId = request.headers["x-apple-streamid"]?.toLongOrNull()
+        if (request.rejectionReason != null) {
+            debugLog("video resource rejected stream=$streamId bytes=${request.rejectedBodyBytes} reason=${request.rejectionReason}")
+            if (request.videoResource && streamId != null) {
+                listener.onVideoResourceRejected(this, streamId, request.rejectionReason, request.rejectedBodyBytes)
+            }
+            return RtspMessage.Response(status = 200)
+        }
+        // A large body that was admitted at the header can finish even if the setting changed during receipt.
+        val admittedLargeBody = request.videoResource && request.body.size > 1024 * 1024
+        val videoResource = RtspMessage.isCommandPath(request.path) && streamId in videoResourceStreams() &&
+            (admittedLargeBody || listener.allowsLargeVideoResources(this))
+        val decode: (ByteArray) -> Any? = if (videoResource) BplistCodec::decodeVideoResource else BplistCodec::decode
         val body = try {
-            asMap(BplistCodec.decode(request.body)) ?: emptyMap()
+            asMap(if (videoResource && request.body.size > 1024 * 1024)
+                BplistCodec.decodeVideoResourceView(request.body) else decode(request.body)) ?: emptyMap()
         } catch (_: Exception) {
+            if (videoResource) debugLog("video resource plist rejected stream=$streamId bytes=${request.body.size}")
             emptyMap<String, Any?>()
         }
         val type = string(body["type"])
@@ -896,11 +1038,22 @@ class AirPlaySession(
                 ?.map { resource -> resource.filterKeys { it in setOf("resourceID", "entity", "owner", "borrower", "transferType") } }
             debugLog("Audio lifecycle: modesChanged resources=$resources")
         }
-        val streamId = request.headers["x-apple-streamid"]?.toLongOrNull()
-        val data = params["data"] as? ByteArray
-        if (streamId != null && data != null) {
-            runCatching { asMap(BplistCodec.decode(data)) }.getOrNull()
-                ?.let { listener.onRemoteControlMessage(this, streamId, it) }
+        val data = params["data"]
+        if (streamId != null && (data is ByteArray || data is BplistCodec.DataSlice)) {
+            runCatching { asMap(if (data is BplistCodec.DataSlice)
+                BplistCodec.decodeVideoResourceView(data) else decode(data as ByteArray)) }.getOrNull()?.let { message ->
+                val resourceData = (message["response"] as? Map<*, *>)?.get("FCUP_Response_Data")
+                val resourceReply = message["type"] == "unhandledURL" && message["kind"] == "response" &&
+                    (resourceData is ByteArray || resourceData is BplistCodec.DataSlice)
+                if (request.body.size <= 1024 * 1024 || (videoResource && resourceReply)) {
+                    VideoControlEvidence.received(streamId, message)?.let(::debugLog)
+                    listener.onRemoteControlMessage(this, streamId, message)
+                } else debugLog("video resource message rejected stream=$streamId reason=unexpected_type")
+            }
+            return RtspMessage.Response(status = 200)
+        }
+        if (request.body.size > 1024 * 1024) {
+            debugLog("video resource message rejected stream=$streamId reason=unexpected_envelope")
             return RtspMessage.Response(status = 200)
         }
         when (type) {
@@ -924,6 +1077,14 @@ class AirPlaySession(
         }
         val types = teardownStreamTypes(decodedBody)
         debugLog("Audio lifecycle: TEARDOWN types=${types ?: "all"} activeBefore=$activeStreams")
+        val tornDownIds = (((decodedBody as? Map<*, *>)?.get("streams") as? List<*>).orEmpty())
+            .mapNotNull { ((it as? Map<*, *>)?.get("streamID") as? Number)?.toLong() }.toSet()
+        val videoControlBefore = videoControlStreamIds
+        videoControlStreamIds = if (types == null) emptySet() else videoControlBefore - tornDownIds
+        for (id in videoControlBefore intersect tornDownIds) {
+            debugLog("video control teardown stream=$id")
+            listener.onRemoteControlStreamEnded(this, id)
+        }
 
         debugLog(
             "airplay TEARDOWN types=${types ?: "all"} activeBefore=$activeStreams " +
@@ -995,6 +1156,8 @@ class AirPlaySession(
         eventServer = server
         try { eventPortLease = com.shilapi.xcertplay.pioneer.PioneerLwipRuntime.registerPort(server.localPort, false, lwipSession) }
         catch (error: Throwable) { server.close(); throw error }
+        eventPortOpenedNanos = System.nanoTime()
+        eventPort = server.localPort
         spawnEvent("airplay-event-accept") { acceptEvent(server) }
         return server.localPort
     }
@@ -1123,10 +1286,28 @@ class AirPlaySession(
         eventThreads.clear()
     }
 
+    /**
+     * The iPhone opens the event connection within a second after SETUP. On a head unit whose firewall drops
+     * the event port it waits 30 s for it and then closes the control connection (#1408). One that closes
+     * sooner had another reason, so that only leaves the line.
+     */
+    private fun reportMissingEventConnection(closedByIphone: Boolean) {
+        if (closed.get() || eventPort == 0 || eventConnectionArrived) return
+        val waitedMillis = (System.nanoTime() - eventPortOpenedNanos) / NANOS_PER_MILLISECOND
+        debugLog(StreamEndDiagnostics.eventConnectionMissing(eventPort, waitedMillis))
+        if (!closedByIphone || waitedMillis < EVENT_CONNECTION_MISSING_MILLIS) return
+        try {
+            listener.onEventConnectionMissing(this)
+        } catch (error: Exception) {
+            Log.w(TAG, "event connection callback failed", error)
+        }
+    }
+
     private fun acceptEvent(server: ServerSocket) {
         try {
             val expected = peerAddress ?: throw IOException("control peer unknown")
             val socket = server.acceptFrom(expected) { debugLog("airplay event rejected sender outside the control session") }
+            eventConnectionArrived = true
             socket.setSoLinger(true, 0)
             // Avoid Nagle coalescing on this interactive event connection: small HID/event writes
             // need not wait for earlier unacknowledged data.
@@ -1188,18 +1369,22 @@ class AirPlaySession(
     }
 
     private fun runEventRead(socket: Socket) {
-        var reason = "session-closed"
+        var endReason: String? = null
         var receivedBytes = 0L
         var sampledReplies = 0
         try {
             val input = BufferedInputStream(socket.getInputStream())
             val output = BufferedOutputStream(socket.getOutputStream())
             var encrypted = ByteArray(0)
-            var plaintext = ByteArray(0)
+            val frames = ControlFrameBuffer(READ_CHUNK_BYTES)
             val buffer = ByteArray(READ_CHUNK_BYTES)
             while (!closed.get()) {
                 val count = input.read(buffer)
-                if (count < 0) { reason = "peer EOF"; break }
+                if (count < 0) {
+                    // Not the iPhone's EOF when DiPlay is closing the session itself.
+                    if (!closed.get()) endReason = "peer EOF"
+                    break
+                }
                 receivedBytes += count
                 val cipher = eventCipher ?: break
                 encrypted += buffer.copyOf(count)
@@ -1207,14 +1392,13 @@ class AirPlaySession(
                     cipher.decrypt(encrypted)
                 } catch (error: Exception) {
                     Log.e(TAG, "airplay event decrypt failed encrypted=${encrypted.size}", error)
-                    reason = "decrypt ${error.javaClass.simpleName}"
+                    reportLog(StreamEndDiagnostics.eventDecryptFailed(encrypted.size, error))
+                    endReason = "decrypt failed"
                     break
                 }
                 encrypted = decrypted.rest
-                plaintext += decrypted.data
-                val parsed = RtspMessage.parseMessages(plaintext)
-                plaintext = parsed.rest
-                for (message in parsed.messages) {
+                frames.append(decrypted.data)
+                for (message in frames.drain()) {
                     if (message.method.startsWith("RTSP/") || message.method.startsWith("HTTP/")) {
                         val cseq = message.headers["cseq"]?.toIntOrNull()
                         val requested = cseq?.let(nightModeReplies::remove)
@@ -1251,10 +1435,15 @@ class AirPlaySession(
                 }
             }
         } catch (error: Exception) {
-            reason = "read ${error.javaClass.simpleName}: ${error.message}"
-            if (!closed.get()) Log.e(TAG, "airplay event read failed", error)
+            if (!closed.get()) {
+                // A read, the write of a reply, or a message that does not parse.
+                Log.e(TAG, "airplay event I/O failed", error)
+                reportLog(StreamEndDiagnostics.eventIoFailed(error))
+                endReason = "I/O failed"
+            }
         } finally {
-            debugLog("airplay event connection closed reason=$reason receivedBytes=$receivedBytes alreadyClosed=${closed.get()}")
+            debugLog(StreamEndDiagnostics.eventConnectionClosed(endReason ?: "session closed"))
+            debugLog("airplay event closed counters receivedBytes=$receivedBytes alreadyClosed=${closed.get()}")
             videoPlaybackAvailability.setEventReady(false)
             if (eventSocket === socket) eventSocket = null
             eventCipher = null
@@ -1280,6 +1469,7 @@ class AirPlaySession(
         const val PLIST_CONTENT_TYPE = "application/x-apple-binary-plist"
         const val PAIRING_CONTENT_TYPE = "application/pairing+tlv8"
         const val OCTET_CONTENT_TYPE = "application/octet-stream"
+        const val STATUS_AUTHORIZATION_REQUIRED = 470
 
         const val STREAM_TYPE_MAIN_SCREEN = 110
         const val STREAM_TYPE_ALT_SCREEN = 111
@@ -1288,12 +1478,15 @@ class AirPlaySession(
         const val STREAM_TYPE_MAIN_HIGH_AUDIO = 102
         const val STREAM_TYPE_DATA = 130
         const val STREAM_TYPE_MAIN_BUFFERED_AUDIO = 103
+        private val SESSION_METHODS = setOf("SETUP", "RECORD", "TEARDOWN", "SET_PARAMETER")
         private val BUFFERED_AUDIO_METHODS = setOf("SETRATE", "SETRATEANCHORTIME", "GETANCHOR", "FLUSHBUFFERED")
 
         const val READ_CHUNK_BYTES = 16 * 1024
+        private const val MAX_VIDEO_CONTROL_STREAMS = 16
         const val ZOOM_DIRECTION_IN = 0
         const val ZOOM_DIRECTION_OUT = 1
         const val EVENT_READY_POLL_MILLIS = 25L
+        const val EVENT_CONNECTION_MISSING_MILLIS = 10_000L
         const val NANOS_PER_MILLISECOND = 1_000_000L
 
         const val MUX_SCREEN_QUEUE_CAPACITY = 4
