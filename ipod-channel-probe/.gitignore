@@ -1,0 +1,4 @@
+# Local device-test binaries and media collected while running the probe.
+/tools/*.so
+/tools/hostwatch
+/tools/test_audio/

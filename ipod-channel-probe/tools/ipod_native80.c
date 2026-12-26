@@ -1,0 +1,129 @@
+#include <stdio.h>
+#include <stdarg.h>
+#include <stdint.h>
+#include <string.h>
+#include <stdlib.h>
+#include <unistd.h>
+#include <pthread.h>
+#include <math.h>
+#include <sys/mman.h>
+#include <dlfcn.h>
+#include <android/log.h>
+
+#define TAG "IpodNative80"
+#define LOGF "/data/local/tmp/ipod_read.log"
+
+static uint32_t g_base;
+static int g_calls;
+static double g_phase;
+
+static void jam(const char* fmt, ...) {
+    FILE* f = fopen(LOGF, "a");
+    if (!f) return;
+    va_list ap; va_start(ap, fmt); vfprintf(f, fmt, ap); va_end(ap);
+    fputc('\n', f); fclose(f);
+}
+
+typedef void (*MemcpyFn)(void*, void*, uint32_t);
+
+__attribute__((noinline)) static int my_read(void* self) {
+    uint32_t* p = (uint32_t*)*(uint32_t*)((char*)self + 0x28);
+    uint32_t size = p ? p[3] : 0;          /* [[self+0x28]+0xc] */
+    void* arec = *(void**)((char*)self + 0x24);
+    g_calls++;
+    if (g_calls <= 15 || g_calls % 200 == 0)
+        jam("read#%d self=%p arec=%p p=%p size=%u", g_calls, self, arec, p, size);
+    if (!p || size == 0) return 0;
+    char mode[32] = "tone";
+    FILE* mf = fopen("/data/local/tmp/ipod_mode.txt", "r");
+    if (mf) { if (fgets(mode, sizeof mode, mf)) { char* n = strchr(mode, '\n'); if (n) *n = 0; } fclose(mf); }
+    char* buf = (char*)self + 0x2c;
+    if (strcmp(mode, "silent") != 0 && strcmp(mode, "orig") != 0) {
+        int16_t* s = (int16_t*)buf;
+        uint32_t frames = size / 4;
+        for (uint32_t i = 0; i < frames; i++) {
+            int16_t v = (int16_t)(9000.0 * sin(g_phase));
+            g_phase += 2.0 * 3.14159265358979 * 1000.0 / 44100.0;
+            if (g_phase > 6.28318530717958) g_phase -= 6.28318530717958;
+            s[2*i] = v; s[2*i+1] = v;
+        }
+    } else if (strcmp(mode, "orig") == 0) {
+        return 0; /* simulate original failure path */
+    }
+    MemcpyFn mc = (MemcpyFn)(uintptr_t)((g_base + 0x2c674) | 1u);
+    mc((void*)p, buf, size);
+    return (int)size;
+}
+
+static void* start_thread(void* a) {
+    (void)a;
+    sleep(2);
+    void* ip = dlopen("libipod.so", RTLD_NOW | RTLD_NOLOAD);
+    void* ii = dlopen("libiosmgr.so", RTLD_NOW | RTLD_NOLOAD);
+    jam("start: libipod=%p libiosmgr=%p", ip, ii);
+    if (ii) {
+        typedef void* (*SelfFn)(void);
+        typedef int (*StartFn)(void*, int, int, int, int);
+        SelfFn self = (SelfFn)dlsym(ii, "_ZN7android16iPodAudioManager4selfEv");
+        StartFn st = (StartFn)dlsym(ii, "_ZN7android16iPodAudioManager5startEiibb");
+        if (self && st) {
+            void* mgr = self();
+            jam("AudioMgr::self() -> %p start=%p", mgr, st);
+            if (mgr) { int r = st(mgr, 0, 0, 1, 1); jam("AudioMgr::start(0,0,1,1) -> %d", r); }
+        } else jam("audio symbols missing self=%p st=%p", self, st);
+    }
+    if (ip) {
+        typedef void* (*GetFn)(void);
+        typedef int (*IntFn)(void*, int);
+        typedef int (*DbFn)(void*, int);
+        GetFn dim = (GetFn)dlsym(ip, "_ZN14media_lib_ipod17IpodDeviceManager11getInstanceEv");
+        IntFn add = (IntFn)dlsym(ip, "_ZN14media_lib_ipod17IpodDeviceManager3addEi");
+        void* mgr = dim ? dim() : 0;
+        jam("IpodDeviceManager=%p add=%p", mgr, add);
+        if (mgr && add) { int r = add(mgr, 0); jam("add(0) -> %d", r); }
+        void* d = mgr ? ((void*(*)(void*,int))dlsym(ip,"_ZN14media_lib_ipod17IpodDeviceManager17findByDeviceIndexEi"))(mgr,0) : 0;
+        if (d) {
+            uint32_t data = ((uint32_t*)d)[2];
+            jam("dev=%p data=%08x", d, data);
+            if (data) {
+                DbFn sdb = (DbFn)dlsym(ip, "_ZN14media_lib_ipod8IpodData14setIpodDBReadyEb");
+                if (sdb) jam("setIpodDBReady -> %d", sdb((void*)(uintptr_t)data, 1));
+            }
+        }
+        typedef int (*SrcFn)(void*, int*, int, int);
+        SrcFn so = (SrcFn)dlsym(ip, "_ZN14media_lib_ipod9IpodLibIF11sourceOnOffERKibNS_20LIB_IPOD_SCREEN_TypeE");
+        if (so) { int ch = 0; jam("sourceOnOff -> %d", so(0, &ch, 1, 0)); }
+    }
+    return 0;
+}
+
+__attribute__((constructor)) void init(void) {
+    jam("=== ipod_native80 loaded pid=%d uid=%d", getpid(), getuid());
+    uint32_t lo = 0xffffffffu, hi = 0;
+    FILE* m = fopen("/proc/self/maps", "r");
+    char line[512];
+    while (m && fgets(line, sizeof line, m)) {
+        if (strstr(line, "libiosmgr.so")) {
+            unsigned a = 0;
+            if (sscanf(line, "%x", &a) == 1) { if (a < lo) lo = a; if (a > hi) hi = a; }
+        }
+    }
+    if (m) fclose(m);
+    if (lo == 0xffffffffu) { jam("libiosmgr not found"); return; }
+    g_base = lo;
+    jam("libiosmgr base=%08x hi=%08x", lo, hi);
+    uint32_t target = g_base + 0x46ac0;
+    uintptr_t page = (uintptr_t)target & ~0xFFFu;
+    int pr = mprotect((void*)page, 0x2000, PROT_READ | PROT_WRITE | PROT_EXEC);
+    jam("mprotect(%08x)=%d", (uint32_t)page, pr);
+    if (pr == 0) {
+        unsigned char patch[8] = {0xDF,0xF8,0x00,0xF0,0,0,0,0};
+        uint32_t stub = (uint32_t)(uintptr_t)&my_read | 1u;
+        memcpy(patch + 4, &stub, 4);
+        memcpy((void*)target, patch, 8);
+        __builtin___clear_cache((char*)target, (char*)target + 8);
+        jam("hooked read @%08x -> %08x", target, stub);
+        mprotect((void*)page, 0x2000, PROT_READ | PROT_EXEC);
+    }
+    pthread_t t; if (pthread_create(&t, 0, start_thread, 0) == 0) pthread_detach(t);
+}
