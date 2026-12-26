@@ -1,7 +1,9 @@
 package com.shilapi.xcertplay
 
 /** One bounded recovery per observed departure/return; no timers or Android dependencies. */
-internal class PioneerSourceRecoveryPolicy {
+internal class PioneerSourceRecoveryPolicy(
+    private val mediaSource: () -> Int = { MEDIA_SOURCE },
+) {
     enum class Action { FOCUS, FOCUS_AND_PLAY }
     private var source: Int? = null
     private var previousPlaying = false
@@ -19,20 +21,23 @@ internal class PioneerSourceRecoveryPolicy {
 
     fun cancel() { armed = false; dueAt = null; attempts = 0 }
 
+    fun currentMediaSource(): Int = mediaSource()
+
     fun sample(nextSource: Int, playing: Boolean, mediaActive: Boolean, nowMs: Long): Action? {
+        val activeSource = mediaSource()
         val previousSource = source
-        if (previousSource == MEDIA_SOURCE && nextSource != MEDIA_SOURCE) {
+        if (previousSource == activeSource && nextSource != activeSource) {
             cancel()
             armed = previousPlaying && previousMedia && playing
         }
         if (!playing) cancel() // Without a proven cause, treat a phone pause as the user's choice.
-        if (previousSource != null && previousSource != MEDIA_SOURCE && nextSource == MEDIA_SOURCE && armed) {
+        if (previousSource != null && previousSource != activeSource && nextSource == activeSource && armed) {
             dueAt = nowMs + SETTLE_MS
         }
         source = nextSource
         previousPlaying = playing
         previousMedia = mediaActive
-        if (nextSource != MEDIA_SOURCE) return null
+        if (nextSource != activeSource) return null
         val due = dueAt ?: return null
         if (!armed || nowMs < due) return null
         if (mediaActive) {

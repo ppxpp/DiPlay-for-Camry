@@ -166,7 +166,7 @@ class PioneerDebugService : Service() {
             "audio-source" -> {
                 require(PioneerUsbPolicy.matchesDevice())
                 val mode = request.optString("mode", "STATUS")
-                require(mode in listOf("STATUS", "FM", "WECARFLOW", "OFF", "NEXT", "BT"))
+                require(mode in listOf("STATUS", "FM", "WECARFLOW", "IPOD", "OFF", "NEXT", "BT"))
                 val cls = Class.forName("jp.pioneer.ceam.MediaManager.MediaController")
                 val controller = cls.getMethod("getInstance").invoke(null)
                 fun read(name: String): Int = cls.getMethod(name, Int::class.javaPrimitiveType).invoke(controller, 1) as Int
@@ -175,13 +175,55 @@ class PioneerDebugService : Service() {
                     "STATUS" -> null
                     "NEXT" -> cls.getMethod("change2NextSource", Int::class.javaPrimitiveType).invoke(controller, 1)
                     else -> cls.getMethod("change2Source", Int::class.javaPrimitiveType, Int::class.javaPrimitiveType)
-                        .invoke(controller, 1, when (mode) { "FM" -> 201; "OFF" -> 0; "BT" -> 205; else -> 300 })
+                        .invoke(controller, 1, when (mode) { "FM" -> 201; "OFF" -> 0; "BT" -> 205; "IPOD" -> 203; else -> 300 })
                 }
+                val status203 = runCatching {
+                    cls.getMethod("getSourceStatus", Int::class.javaPrimitiveType).invoke(controller, 203)
+                }.getOrNull()
                 val state = JSONObject().put("previous", previous).put("source", read("getCurSource"))
                     .put("mix", read("getCurMix")).put("soundSwitch", read("getCurSoundSwitchStatus"))
+                    .put("status203", status203 ?: JSONObject.NULL)
                     .put("mode", mode).put("result", result ?: JSONObject.NULL)
                 PioneerDebugRuntime.log(this, "AUDIO_SOURCE $state")
                 send(socket, reply.put("audio", state))
+            }
+            "ipod-channel" -> {
+                require(PioneerUsbPolicy.matchesDevice())
+                val op = request.optString("op", "status")
+                val result = if (op == "snapshot") {
+                    PioneerIpodChannelRuntime.snapshot()
+                } else {
+                    val payload = JSONObject()
+                    payload.put("op", op)
+                    if (op != "status") payload.put("apk", applicationInfo.sourceDir)
+                    if (request.optBoolean("force", false)) payload.put("force", true)
+                    PioneerRootSession.request(this, "IPOD_CHANNEL", payload, if (op == "status") 8_000 else 150_000)
+                }
+                PioneerDebugRuntime.log(this, "IPOD_CHANNEL_DEBUG op=$op $result")
+                send(socket, reply.put("ipodChannel", result))
+            }
+            "bt-callback" -> {
+                require(PioneerUsbPolicy.matchesDevice())
+                val mode = request.optString("mode", "--audit")
+                require(mode in listOf("--audit", "--repair", "--clear-idle"))
+                val helper = File(codeCacheDir, "blueforce-callback-repair")
+                assets.open("blueforce-callback-repair").use { src -> helper.outputStream().use { src.copyTo(it) } }
+                android.system.Os.chmod(helper.path, 0x1c0)
+                val result = PioneerRootSession.request(this, "CALLBACK",
+                    JSONObject().put("mode", mode).put("binary", helper.canonicalPath)
+                        .put("cleanupAuthorized", true), 20_000)
+                send(socket, reply.put("text", result.optString("text")))
+            }
+            "bt-ports" -> {
+                // Read-only view of the vendor Bluetooth serial port state from the callback audit.
+                require(PioneerUsbPolicy.matchesDevice())
+                val helper = File(codeCacheDir, "blueforce-callback-repair")
+                assets.open("blueforce-callback-repair").use { src -> helper.outputStream().use { src.copyTo(it) } }
+                android.system.Os.chmod(helper.path, 0x1c0)
+                val result = PioneerRootSession.request(this, "CALLBACK",
+                    JSONObject().put("mode", "--audit").put("binary", helper.canonicalPath)
+                        .put("cleanupAuthorized", true), 20_000)
+                send(socket, reply.put("text", result.optString("text")))
             }
             "transport-timings" -> send(socket, reply
                 .put("metrics", JSONArray(PioneerDiagnostics.drain()))

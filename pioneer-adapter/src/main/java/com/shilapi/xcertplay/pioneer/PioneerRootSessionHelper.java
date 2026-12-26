@@ -147,7 +147,7 @@ public final class PioneerRootSessionHelper {
                                     case "TASK": executor = init; break;
                                     case "CALLBACK": executor = callbacks; break;
                                     case "APPLICATIONS": executor = applications; break;
-                                    case "ADB": case "PROBE": executor = tools; break;
+                                    case "ADB": case "PROBE": case "SMM_PROBE": case "SRC_PROBE": case "SPD_PROBE": case "SMM_INJECT": case "SMM_FRIDA": case "SPD_CONNECT": case "IPOD_CHANNEL": executor = tools; break;
                                     case "DIAGNOSTIC": executor = diagnostics; break;
                                     case "HOTSPOT_INTENT": case "CANCEL": case "PING": case "HUD_START": case "HUD_LEASE": case "HUD_STATUS": case "HUD_RELEASE": executor = control; break;
                                     default: throw new IOException("ROOT_IPC_UNKNOWN_OPERATION");
@@ -189,6 +189,13 @@ public final class PioneerRootSessionHelper {
                                             case "CALLBACK": result = PioneerRootHotspotService.callback(payload, owner, files); break;
                                             case "APPLICATIONS": result = PioneerRootApplications.handle(payload, owner); break;
                                             case "ADB": result = PioneerAdbHelper.runTask(payload.getBoolean("enabled")); break;
+                                            case "SMM_PROBE": result = SmmProbeTask.runTask(null, payload); break;
+                                            case "SRC_PROBE": result = SourceManagerProbeTask.runTask(null, payload); break;
+                                            case "SPD_PROBE": result = SmartPhoneProbeTask.runTask(null, payload); break;
+                                            case "SMM_INJECT": result = injectIpodSource(); break;
+                                            case "SMM_FRIDA": result = SmmFridaTask.runTask(null, payload); break;
+                                            case "SPD_CONNECT": result = SpdConnectTask.runTask(null, payload); break;
+                                            case "IPOD_CHANNEL": result = IpodChannelTask.runTask(null, payload); break;
                                             case "PROBE": result = PioneerProbeRootHelper.runTask(
                                                 payload.optString("action"), payload.optString("command"), payload.optString("arg")); break;
                                             case "DIAGNOSTIC": result = PioneerRootDiagnostics.run(payload.getString("name"), () -> task.current(closed)); break;
@@ -228,7 +235,7 @@ public final class PioneerRootSessionHelper {
     }
     static JSONObject validateTaskRequest(JSONObject payload, JSONObject owner, long now, long deadline) throws Exception {
         String kind = payload.getString("kind");
-        if (!Arrays.asList("vpn-permission", "usb-permission-probe", "vpn-firewall").contains(kind))
+        if (!Arrays.asList("vpn-permission", "usb-permission-probe", "vpn-firewall", "smm-probe").contains(kind))
             throw new IOException("ROOT_IPC_TASK_KIND");
         JSONObject request = new JSONObject(payload.getJSONObject("request").toString());
         int uid = owner.getInt("uid");
@@ -273,6 +280,7 @@ public final class PioneerRootSessionHelper {
         switch (kind) {
             case "vpn-permission": return PioneerVpnPermissionHelper.runTask(directory, request);
             case "usb-permission-probe": return PioneerUsbPermissionHelper.runTask(directory, request);
+            case "smm-probe": return SmmProbeTask.runTask(directory, request);
             default: return PioneerVpnFirewallHelper.runTask(directory, request);
         }
     }
@@ -289,6 +297,29 @@ public final class PioneerRootSessionHelper {
         try { PioneerRootIpc.write(peer.getOutputStream(), message, PioneerRootIpc.MAX_RESPONSE_BYTES); }
         finally { writeTimeout.cancel(false); }
     }
+    private static JSONObject injectIpodSource() throws Exception {
+        JSONObject r = new JSONObject();
+        r.put("pid", android.os.Process.myPid());
+        r.put("uid", android.os.Process.myUid());
+        boolean loaded = SmmInjectNative.load();
+        r.put("loaded", loaded);
+        if (loaded) {
+            int result = SmmInjectNative.nativeInjectIpod();
+            r.put("result", result);
+        } else {
+            r.put("error", "LIBRARY_NOT_LOADED");
+        }
+        // Write result to file so it can be read without the Activity UI
+        try {
+            java.io.File out = new java.io.File("/data/local/tmp/inject_result.json");
+            java.io.FileWriter fw = new java.io.FileWriter(out, false);
+            fw.write(r.toString(2));
+            fw.flush();
+            fw.close();
+        } catch (Throwable ignored) {}
+        return r;
+    }
+
     static void requireOwner(JSONObject request) throws Exception {
         int pid = request.getInt("appPid");
         if (Os.stat("/proc/" + pid).st_uid != request.getInt("uid") || !processStart(pid).equals(request.getString("appStart")) ||

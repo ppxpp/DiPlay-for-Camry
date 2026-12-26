@@ -16,7 +16,11 @@ internal class PioneerMediaSourceRecovery private constructor(
     private val controller: CarPlayController,
 ) : Closeable {
     private val app = context.applicationContext
-    private val policy = PioneerSourceRecoveryPolicy()
+    private val policy = PioneerSourceRecoveryPolicy {
+        if (com.shilapi.xcertplay.pioneer.PioneerIpodChannelRuntime.enabledForMedia())
+            com.shilapi.xcertplay.pioneer.PioneerIpodChannelRuntime.SOURCE_IPOD
+        else PioneerSourceRecoveryPolicy.MEDIA_SOURCE
+    }
     private val worker = Executors.newSingleThreadScheduledExecutor { task ->
         Thread(task, "pioneer-source-recovery").apply { isDaemon = true }
     }
@@ -57,13 +61,14 @@ internal class PioneerMediaSourceRecovery private constructor(
             if (current == null) return
             val background = CarPlayBackgroundSession.snapshot()?.takeIf { it.controller === controller } ?: return
             val source = readSource()
+            val mediaSource = policy.currentMediaSource()
             val playing = controller.nowPlayingSnapshot().playing
             val mediaActive = background.sink.hasMediaAudio()
             val intentRevision = controller.mediaCommandRevision()
-            if (lastSource == PioneerSourceRecoveryPolicy.MEDIA_SOURCE && source != lastSource) {
+            if (lastSource == mediaSource && source != lastSource) {
                 departureIntentRevision = lastIntentRevision
             }
-            if (source != PioneerSourceRecoveryPolicy.MEDIA_SOURCE || !playing || !background.sink.canRecoverVehicleMedia()) {
+            if (source != mediaSource || !playing || !background.sink.canRecoverVehicleMedia()) {
                 recoverySink?.cancelVehicleMediaRecovery()
                 recoverySink = null
             }
@@ -81,14 +86,14 @@ internal class PioneerMediaSourceRecovery private constructor(
             }
             if (action == null) return
             // A call, user pause, source change or replaced session cancels pending recovery.
-            if (closed || controller.activeSessionIdentity() !== current || readSource() != PioneerSourceRecoveryPolicy.MEDIA_SOURCE ||
+            if (closed || controller.activeSessionIdentity() !== current || readSource() != mediaSource ||
                 !controller.nowPlayingSnapshot().playing || !background.sink.canRecoverVehicleMedia()) {
                 policy.cancel()
                 return
             }
             val focus = background.sink.recoverVehicleMediaFocus()
             recoverySink = background.sink
-            if (closed || controller.activeSessionIdentity() !== current || readSource() != PioneerSourceRecoveryPolicy.MEDIA_SOURCE ||
+            if (closed || controller.activeSessionIdentity() !== current || readSource() != mediaSource ||
                 !controller.nowPlayingSnapshot().playing || !background.sink.canRecoverVehicleMedia()) {
                 background.sink.cancelVehicleMediaRecovery()
                 recoverySink = null
@@ -98,12 +103,12 @@ internal class PioneerMediaSourceRecovery private constructor(
             val stillAllowed = {
                 !closed && controller.activeSessionIdentity() === current &&
                     controller.mediaCommandRevision() == intentRevision && controller.nowPlayingSnapshot().playing &&
-                    lastSource == PioneerSourceRecoveryPolicy.MEDIA_SOURCE && background.sink.canRecoverVehicleMedia()
+                    lastSource == mediaSource && background.sink.canRecoverVehicleMedia()
             }
             if (focus) CarPlayMediaKeys.restoreVehicleSession(controller, current, stillAllowed)
             val play = if (focus && action == PioneerSourceRecoveryPolicy.Action.FOCUS_AND_PLAY && !background.sink.hasMediaAudio())
                 controller.recoverMediaPlayback(current, intentRevision) {
-                    stillAllowed() && readSource() == PioneerSourceRecoveryPolicy.MEDIA_SOURCE && !background.sink.hasMediaAudio()
+                    stillAllowed() && readSource() == mediaSource && !background.sink.hasMediaAudio()
                 } else false
             log("attempt=$action focusGranted=$focus playQueued=$play mediaActive=${background.sink.hasMediaAudio()}")
         } catch (error: Exception) {

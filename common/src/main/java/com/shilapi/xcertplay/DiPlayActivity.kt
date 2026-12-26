@@ -2460,6 +2460,12 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
                 com.shilapi.xcertplay.pioneer.PioneerMediaControlSettings.acceptsPlayback(this)) { enabled ->
                 com.shilapi.xcertplay.pioneer.PioneerMediaControlSettings.setAcceptsPlayback(this, enabled)
             }
+            toggle(card, getString(R.string.settings_camry_ipod_channel),
+                getString(R.string.settings_camry_ipod_channel_description),
+                com.shilapi.xcertplay.pioneer.PioneerIpodChannelSettings.enabled(this)) { enabled ->
+                com.shilapi.xcertplay.pioneer.PioneerIpodChannelSettings.setEnabled(this, enabled)
+                com.shilapi.xcertplay.pioneer.PioneerIpodChannelRuntime.onSettingChanged(this, enabled)
+            }
         }
         filteredSection(content, SettingsSection.CAMRY_HUD,
             getString(R.string.settings_camry_hud_title), R.drawable.ic_dp_navigation) { card ->

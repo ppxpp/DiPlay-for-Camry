@@ -72,6 +72,8 @@ internal object CarPlayMediaKeys {
     private var transientFocusInterrupted = false
     private var appContext: Context? = null
     private var mediaAudioActive = false
+    private var lastIpodKeyAt = 0L
+    private var lastIpodKeyIndex = -1
     /** "CarPlay audio over the car's Bluetooth" was on when the controller attached. */
     private var carBluetoothAudio = false
     /** The attached session's diagnostic log. */
@@ -96,6 +98,8 @@ internal object CarPlayMediaKeys {
         appContext = context.applicationContext
         controller = next
         this.report = report
+        com.shilapi.xcertplay.pioneer.PioneerIpodChannelRuntime.attach(context.applicationContext)
+        com.shilapi.xcertplay.pioneer.PioneerIpodChannelRuntime.setEventListener { line -> onIpodChannelEvent(next, line) }
         // Read once per connection, as the session's audio setup reads it.
         carBluetoothAudio = AirPlayPersistence.loadCarBluetoothAudio(context.applicationContext)
         if (vehicleMute == null) vehicleMute = VehicleMediaMuteController(context, next)
@@ -125,6 +129,8 @@ internal object CarPlayMediaKeys {
         if (expected == null || controller !== expected) return
         com.shilapi.xcertplay.media.AmbientMusicController.releasePlaybackOwner(expected)
         com.shilapi.xcertplay.vehicle.DiPlayVehicleIntegration.detach(expected)
+        com.shilapi.xcertplay.pioneer.PioneerIpodChannelRuntime.setEventListener(null)
+        com.shilapi.xcertplay.pioneer.PioneerIpodChannelRuntime.detach()
         expected.manualMediaControlListener = null
         expected.playbackListener = null
         expected.nowPlayingListener = null
@@ -215,6 +221,7 @@ internal object CarPlayMediaKeys {
                 // to every media listener, and on a DiLink 5.0 Tang that exhausted memory within
                 // minutes. The position goes in the playback state.
                 if (metadataChanged) session?.setMetadata(androidMetadata(update, shownArtworkLocked()))
+                publishIpodMetadata(update)
                 publishPlaybackStateLocked()
             }
         }
@@ -252,6 +259,44 @@ internal object CarPlayMediaKeys {
             controller?.let { com.shilapi.xcertplay.media.AmbientMusicController.albumColorChanged(it, result?.color) }
             controller?.let(::updateInitialAlbumRecovery)
             session?.setMetadata(androidMetadata(nowPlaying, shownArtworkLocked()))
+            publishIpodMetadata(nowPlaying)
+        }
+    }
+
+    /** Mirrors the current CarPlay item into SMARTPHONEPlayer's native iPod data object. */
+    private fun publishIpodMetadata(info: CarPlayNowPlaying) {
+        runCatching {
+            com.shilapi.xcertplay.pioneer.PioneerIpodChannelRuntime.publishNowPlaying(
+                title = info.title,
+                artist = info.artist,
+                album = info.album,
+                durationMs = info.durationMillis ?: 0L,
+                elapsedMs = info.elapsedMillis ?: 0L,
+                playing = info.playing,
+                artwork = shownArtworkLocked(),
+            )
+        }
+    }
+
+    /** Hardware/AV controls on the native 203 player become CarPlay transport presses. */
+    private fun onIpodChannelEvent(expected: CarPlayController, line: String) {
+        val index = when {
+            line.contains("TRACK NEXT") -> CarPlayMediaButton.NEXT
+            line.contains("TRACK PREV") -> CarPlayMediaButton.PREVIOUS
+            line.contains("PAUSED 1") -> CarPlayMediaButton.PAUSE
+            line.contains("PAUSED 0") -> CarPlayMediaButton.PLAY
+            else -> return
+        }
+        mainHandler.post {
+            synchronized(this) {
+                if (controller !== expected) return@synchronized
+                if (!com.shilapi.xcertplay.pioneer.PioneerIpodChannelRuntime.isSourceActive() &&
+                    !com.shilapi.xcertplay.pioneer.PioneerIpodChannelRuntime.enabledForMedia()) return@synchronized
+                lastIpodKeyIndex = index
+                lastIpodKeyAt = SystemClock.elapsedRealtime()
+                val sent = expected.sendMediaButton(index, "ipod_channel")
+                Log.i(TAG, "iPod channel event=$line -> CarPlay $index sent=$sent")
+            }
         }
     }
 
@@ -531,6 +576,12 @@ internal object CarPlayMediaKeys {
     }
 
     private fun send(index: Int, source: String) {
+        if (!source.startsWith("ipod_channel") && synchronized(this) {
+                lastIpodKeyIndex == index && SystemClock.elapsedRealtime() - lastIpodKeyAt < 700L
+            }) {
+            Log.i(TAG, "media key $source -> CarPlay $index suppressed: already handled by iPod channel")
+            return
+        }
         appContext?.let { com.shilapi.xcertplay.pioneer.PioneerDebugRuntime.log(it, "Audio playback: media-session source=$source command=$index") }
         // While the car's video player is on screen the wheel drives it: a CarPlay play/pause would
         // make the iPhone end the video session.

@@ -60,9 +60,18 @@ object PioneerVehicleWireless {
         val baseline=PioneerCallbackRepair(context,cancelled,log).audit()
         val active=baseline.ports.filter { it.connected || it.lowerStatus!=0 }
         if(active.isNotEmpty()) {
-            check(active.size==1 && active.single().index==0 && active.single().connected &&
-                active.single().lowerStatus==0 && PioneerBlueforceNative.sameAddress(active.single().address,selected.address) &&
-                PioneerCallbackRepair.ownsPreviousPort(context,selected.address,active.single().uuid)) {
+            val candidate=active.singleOrNull()
+            val confirmedOwner=candidate!=null && candidate.index==0 && candidate.connected &&
+                candidate.lowerStatus==0 && PioneerBlueforceNative.sameAddress(candidate.address,selected.address) &&
+                PioneerCallbackRepair.ownsPreviousPort(context,selected.address,candidate.uuid)
+            // The OEM Bluetooth stack re-opens the iPhone's Apple iAP2 serial candidate (index 0)
+            // after an abrupt session end (app restart or head-unit reboot), when no lease journal
+            // from this process exists. prepareBaseline() releases exactly this recyclable
+            // candidate before reconnecting, so do not treat it as a foreign owner.
+            val recyclableAppleOwner=candidate!=null && candidate.index==0 && candidate.connected &&
+                candidate.lowerStatus==0 && PioneerSerialOwnership.isAppleCandidate(candidate.uuid,candidate.index) &&
+                PioneerBlueforceNative.sameAddress(candidate.address,selected.address)
+            check(active.size==1 && (confirmedOwner || recyclableAppleOwner)) {
                 "Vehicle serial port is already in use by an unconfirmed owner"
             }
             // Actual disconnect is performed by prepareBaseline, after all ownership checks.

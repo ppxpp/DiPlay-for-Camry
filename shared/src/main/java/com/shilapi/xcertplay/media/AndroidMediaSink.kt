@@ -765,6 +765,9 @@ class AndroidMediaSink(
     }
 
     override fun onAudioStarted(id: AudioStreamId, format: AudioFormat, firstSample: Int) {
+        if (format.audioType == "media") {
+            com.shilapi.xcertplay.pioneer.PioneerIpodChannelRuntime.onMediaAudioStarted(appContext)
+        }
         audioRenderer(id, format).start()
         if (format.audioType == "media") updateMediaAudio(id, true)
     }
@@ -2349,6 +2352,7 @@ private class AudioRenderer(
     @Volatile private var started = false
     private var codec: MediaCodec? = null
     @Volatile private var track: AudioTrack? = null
+    @Volatile private var ipodTrackPaused = false
     @Volatile private var navigationAttenuationDb = 0
     private var appliedNavigationAttenuationDb: Int? = null
     @Volatile private var callAttenuationDb = 0
@@ -3153,8 +3157,61 @@ private class AudioRenderer(
         writePcm(silence, 0, bytes)
     }
 
+    /**
+     * Feeds decoded music to SMARTPHONEPlayer's iPod 203 read thread via the project FIFO.
+     * The dormant AudioTrack remains registered only for the existing focus/source bookkeeping.
+     */
+    private fun writePcmToIpod(data: ByteArray, offset: Int, length: Int) {
+        if (!firstPcmLogged && length > 0) {
+            firstPcmLogged = true
+            Log.i(TAG, "audio first PCM type=${format.payloadType} bytes=$length route=ipod203")
+        }
+        if (!fadeApplied) {
+            applyFadeIn(data, offset, length)
+            fadeApplied = true
+        }
+        if (!ipodTrackPaused) {
+            ipodTrackPaused = true
+            playbackStarted = false
+            prebufferBytes = 0
+            track?.let { current -> runCatching { current.pause(); current.flush() } }
+        }
+        val accepted = com.shilapi.xcertplay.pioneer.PioneerIpodChannelRuntime.writePcm(
+            data, offset, length, format.sampleRate, format.channels)
+        if (accepted > 0) {
+            val frames = accepted / frameBytes
+            writtenBytesThisWindow += accepted
+            totalWrittenFrames += frames
+            writtenFramesThisWindow += frames
+            lastPcmWriteNs = System.nanoTime()
+            if (ambientMedia && AmbientMusicController.wantsPcm(ambientRendererToken)) {
+                ambientEnvelope.append(totalWrittenFrames, frames.toLong(),
+                    AmbientMusicEnvelope.pcmRms(data, offset, accepted),
+                    ambientBass.rms(data, offset, accepted),
+                    if (AmbientMusicController.wantsBands(ambientRendererToken)) ambientBands.analyze(data, offset, accepted) else null)
+            }
+        }
+        if (accepted < length) {
+            unwrittenBytesThisWindow += length - accepted
+            writeExitCounts["ipod-fifo"] = (writeExitCounts["ipod-fifo"] ?: 0) + 1
+        }
+    }
+
     private fun writePcm(data: ByteArray, offset: Int = 0, length: Int = data.size) {
         pcmBytesThisWindow += length
+        if (format.audioType == "media" &&
+            com.shilapi.xcertplay.pioneer.PioneerIpodChannelRuntime.routesMediaPcm()) {
+            writePcmToIpod(data, offset, length)
+            return
+        }
+        if (ipodTrackPaused) {
+            // The setting was turned off (or injection disappeared) while media was on 203.
+            // Start the original AudioTrack route again from a clean prebuffer.
+            ipodTrackPaused = false
+            playbackStarted = false
+            prebufferBytes = 0
+            track?.let { current -> runCatching { current.pause(); current.flush() } }
+        }
         val track = track ?: run {
             unwrittenBytesThisWindow += length
             writeExitCounts["no-track"] = (writeExitCounts["no-track"] ?: 0) + 1

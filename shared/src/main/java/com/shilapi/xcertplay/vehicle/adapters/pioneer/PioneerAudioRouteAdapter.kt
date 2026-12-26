@@ -5,6 +5,7 @@ import android.media.AudioManager
 import android.media.AudioTrack
 import android.os.Build
 import com.shilapi.xcertplay.media.AudioChannel
+import com.shilapi.xcertplay.pioneer.PioneerIpodChannelRuntime
 import com.shilapi.xcertplay.vehicle.api.AudioRouteController
 import com.shilapi.xcertplay.vehicle.api.DefaultAudioRouteController
 
@@ -44,7 +45,16 @@ internal object PioneerAudioRouteAdapter : AudioRouteController {
         runCatching {
             val controllerClass = Class.forName("jp.pioneer.ceam.MediaManager.MediaController")
             val controller = controllerClass.getMethod("getInstance").invoke(null)
-            PioneerMediaSourceGate.withSelectedSource(controller, report) { }
+                ?: error("Pioneer MediaController unavailable")
+            if (PioneerIpodChannelRuntime.enabledForMedia()) {
+                // The runtime owns the one-shot 203 switch and the source-change policy. It does
+                // nothing after a user manually moves away from 203, unlike the legacy 300 gate.
+                PioneerIpodChannelRuntime.requestMediaSourceSelection(controller, report)
+            } else {
+                // Original Camry / WeCarFlow behaviour, kept unchanged when the iPod setting is off.
+                PioneerMediaSourceGate.withSelectedSource(controller, report,
+                    target = PioneerMediaSourceGate.LegacyWeCarFlowSource) { }
+            }
         }.onFailure {
             report("Audio: Pioneer media source selection failed: ${it.javaClass.simpleName}")
         }

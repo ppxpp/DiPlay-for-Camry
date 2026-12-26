@@ -12,3 +12,8 @@ target_compile_options(pioneer_crypto PRIVATE -O3)
 add_library(pioneer_vpn SHARED pioneer_vpn.c pioneer_vpn_urb.c pioneer_vpn_urb_linux.c)
 target_link_libraries(pioneer_vpn log)
 target_compile_options(pioneer_vpn PRIVATE -O3 -Wno-atomic-alignment)
+
+# Native injection library (ptrace + direct dlopen)
+add_library(pioneer_inject SHARED pioneer_inject.c)
+target_link_libraries(pioneer_inject dl log)
+target_compile_options(pioneer_inject PRIVATE -O2 -fvisibility=hidden)

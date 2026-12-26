@@ -44,7 +44,7 @@ internal class PioneerDebugConnections(private val handle: (Socket, JSONObject) 
                         header.write(next)
                     }
                     val request = JSONObject(header.toString("UTF-8"))
-                    val isBulk = request.getString("cmd") in setOf("update", "export", "runtime", "video-snapshot", "logs", "usb-permission-probe")
+                    val isBulk = request.getString("cmd") in setOf("update", "export", "runtime", "video-snapshot", "logs", "usb-permission-probe", "ipod-channel")
                     val rootTask = request.getString("cmd") == "vpn-permission"
                     val elapsed = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - accepted)
                     val deadline = timer.schedule({ close(socket) },
