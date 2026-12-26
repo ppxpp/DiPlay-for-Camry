@@ -76,7 +76,7 @@ object CarPlayGlance {
             road = maneuver?.road.orEmpty(),
             arrivalEpochSeconds = maneuver?.arrivalEpochSeconds,
             remainingSeconds = maneuver?.remainingSeconds,
-            remainingMeters = maneuver?.remainingMeters,
+            remainingMeters = route.currentRemainingMeters(),
             song = current?.text,
             playing = current?.playing ?: false,
         )

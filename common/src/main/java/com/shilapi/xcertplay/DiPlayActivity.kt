@@ -1658,7 +1658,7 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
     private fun currentReadiness() = SettingsReadiness.of(
         setupError = setupError != null,
         active = CarPlayBackgroundSession.active,
-        running = CarPlayBackgroundSession.hasSession(),
+        running = CarPlayBackgroundSession.hasSession() && !CarPlayBackgroundSession.disconnected,
         wireless = AirPlayPersistence.loadWirelessEnabled(this),
         phoneChosen = DiPlayPreferences.phoneAddress(this) != null,
         hotspotSetupNeeded = AirPlayPersistence.loadWirelessHotspotMode(this) == WirelessHotspotMode.MANUAL &&
@@ -6606,6 +6606,7 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
         status?.text = when {
             setupError != null -> getString(R.string.setup_needs_attention)
             CarPlayBackgroundSession.active -> getString(R.string.carplay_connected)
+            CarPlayBackgroundSession.disconnected -> getString(R.string.widget_not_connected)
             running -> getString(R.string.connecting_to_your_iphone)
             DiPlayPreferences.phoneAddress(this) != null -> "${getString(R.string.status_ready_for_prefix)}${DiPlayPreferences.phoneName(this)}"
             else -> getString(R.string.ready_when_you_are)

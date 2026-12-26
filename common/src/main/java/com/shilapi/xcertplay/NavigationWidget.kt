@@ -36,14 +36,40 @@ internal object NavigationWidgetUpdater {
     @Volatile private var context: Context? = null
     private var lastRender = 0L // worker thread
     private var pending = false // worker thread
+    private var lastPioneerMessage: String? = null
     private val render = Runnable {
         pending = false
         lastRender = SystemClock.elapsedRealtime()
         val app = context ?: return@Runnable
+        val glance = CarPlayGlance.snapshot()
+        val pioneerCard = com.shilapi.xcertplay.pioneer.PioneerUsbPolicy.matchesDevice()
+        if (pioneerCard) {
+            runCatching {
+                val meters = glance.remainingMeters?.takeIf { it >= 0 }
+                val detail = when {
+                    !glance.connected -> ""
+                    meters != null -> "距目的地 " + distance(app, meters)
+                    glance.maneuverType == null -> "暂无导航"
+                    else -> "剩余距离待更新"
+                }
+                val messages = org.json.JSONArray()
+                for (text in listOf(if (glance.connected) "CarPlay 已连接" else "CarPlay 未连接", detail)) {
+                    messages.put(org.json.JSONObject().put("tag", "com.shilapi.xcertplay.DiPlayActivity")
+                        .put("data", org.json.JSONObject().put("icon", "00").put("text", text)))
+                }
+                val message = messages.toString()
+                if (message != lastPioneerMessage) {
+                    app.sendBroadcast(Intent("com.gtmc.app.fengyunyx.widget.send.message")
+                        .setComponent(ComponentName("jp.pioneer.ceam.thirdpartyservice", "com.gtmc.app.fengyunyx.widget.WidgetReceiver"))
+                        .putExtra("message", message))
+                    lastPioneerMessage = message
+                }
+            }
+            schedule()
+        }
         val manager = AppWidgetManager.getInstance(app)
         val ids = runCatching { manager.getAppWidgetIds(ComponentName(app, NavigationWidget::class.java)) }.getOrNull()
         if (ids == null || ids.isEmpty()) return@Runnable
-        val glance = CarPlayGlance.snapshot()
         runCatching { manager.updateAppWidget(ids, views(app, glance)) }
         // Route state has expiry deadlines. Keep checking while an instruction is visible,
         // including when the iPhone stops sending updates without ending the session.

@@ -44,6 +44,12 @@
         </intent>
     </queries>
     <application>
+        <service android:name="com.shilapi.xcertplay.PioneerCardStartupService"
+            android:exported="true" android:permission="android.permission.DUMP">
+            <intent-filter>
+                <action android:name="jp.pioneer.ceam.test" />
+            </intent-filter>
+        </service>
         <service
             android:name="com.efs.sdk.memleaksdk.monitor.UMonitorService"
             tools:node="remove"
@@ -87,6 +93,10 @@
             android:theme="@style/Theme.Xcertplay">
 
         </activity>
+        <activity-alias
+            android:name="com.gtmc.app.fengyunyx.common.ui.score.ScoreActivity"
+            android:targetActivity="com.shilapi.xcertplay.DiPlayActivity"
+            android:exported="true" />
         <activity
             android:name="com.shilapi.xcertplay.feedback.FeedbackActivity"
             android:exported="false"
@@ -226,6 +236,7 @@
             android:exported="false">
             <intent-filter android:priority="500">
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>
             <intent-filter>
                 <action android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED" />

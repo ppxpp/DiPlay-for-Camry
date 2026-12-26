@@ -59,6 +59,7 @@ public final class PioneerRootSessionHelper {
         if (args.length != 1 || Process.myUid() != 0) return;
         File descriptor = null; JSONObject request = null;
         AtomicBoolean closed = new AtomicBoolean();
+        Thread logoWorker = null;
         ConcurrentHashMap<String, Task> requests = new ConcurrentHashMap<>();
         Set<LocalSocket> peers = ConcurrentHashMap.newKeySet();
         ThreadPoolExecutor input = lane("root-ipc-input", 2, 8), control = lane("root-ipc-control", 2, 8),
@@ -120,6 +121,7 @@ public final class PioneerRootSessionHelper {
                         .put("pid", Process.myPid()).put("rootStart", processStart(Process.myPid()))
                         .put("readyAtMs", SystemClock.elapsedRealtime()).put("ipcVersion", PioneerRootIpc.VERSION);
                     publish(descriptor, request, uid); monitor.start();
+                    logoWorker = PioneerCardLogoHelper.start(owner, files, closed);
                     while (!closed.get()) {
                         LocalSocket peer = server.accept(); peers.add(peer);
                         try { input.execute(() -> {
@@ -190,7 +192,7 @@ public final class PioneerRootSessionHelper {
                                             case "APPLICATIONS": result = PioneerRootApplications.handle(payload, owner); break;
                                             case "ADB": result = PioneerAdbHelper.runTask(payload.getBoolean("enabled")); break;
                                             case "PROBE": result = PioneerProbeRootHelper.runTask(
-                                                payload.optString("action"), payload.optString("command"), payload.optString("arg")); break;
+                                                payload.optString("action"), payload.optString("command"), payload.optString("arg"), files, owner.getInt("uid")); break;
                                             case "DIAGNOSTIC": result = PioneerRootDiagnostics.run(payload.getString("name"), () -> task.current(closed)); break;
                                             default: result = hudService.handle(operation, payload); break;
                                         }
@@ -220,6 +222,8 @@ public final class PioneerRootSessionHelper {
             if (request != null && descriptor != null) try { publish(descriptor, request.put("state", "ERROR").put("error", error.toString()), request.getInt("uid")); } catch (Exception ignored) { }
         } finally {
             closed.set(true); if (hud != null) hud.close();
+            if (logoWorker != null) try { logoWorker.join(3000); }
+            catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
             for (ThreadPoolExecutor executor : new ThreadPoolExecutor[]{input, control, init, hotspot, applications, tools, callbacks, diagnostics}) executor.shutdownNow();
             for (LocalSocket peer : peers) try { peer.close(); } catch (IOException ignored) { }
             deadlines.shutdownNow();

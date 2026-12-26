@@ -96,6 +96,14 @@ internal class BydHudRouteState(
     /** Next maneuver as Apple sent it, for outputs with a richer icon set than the HUD. */
     fun currentManeuverIndex(): Int? = activeIndex.takeIf { activeManeuver() != null }
 
+    fun currentRemainingMeters(): Long? {
+        if (!routeActive) return null
+        val updated = lastRouteUpdateNs ?: return null
+        if (nanoTime() - updated >= staleRouteNs) return null
+        if (noRouteSinceNs?.let { nanoTime() - it >= noRouteHideNs } == true) return null
+        return remainingMeters
+    }
+
     fun currentApple(): BydAppleManeuver? {
         val maneuver = activeManeuver() ?: return null
         return BydAppleManeuver(

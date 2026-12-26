@@ -17,7 +17,13 @@ import java.util.concurrent.TimeUnit
  * activity in the owner's Usage Access events or Accessibility events.
  * Overlays and panels are not activities, so they leave the answer as it is.
  */
-internal class HomeScreenMonitor(context: Context, private val onChange: (Boolean) -> Unit) {
+internal class HomeScreenMonitor(
+    context: Context,
+    private val allowedPackages: Set<String>? = null,
+    private val onChange: (Boolean) -> Unit,
+) {
+    constructor(context: Context, onChange: (Boolean) -> Unit) : this(context, null, onChange)
+
     private val context = context.applicationContext
     private val main = Handler(Looper.getMainLooper())
     private var executor: ScheduledExecutorService? = null
@@ -72,7 +78,7 @@ internal class HomeScreenMonitor(context: Context, private val onChange: (Boolea
         }
     }
 
-    private fun isHomePackage(pkg: String): Boolean = pkg in homePackages
+    private fun isHomePackage(pkg: String): Boolean = pkg in (allowedPackages ?: homePackages)
 
     private fun poll() {
         val now = System.currentTimeMillis()

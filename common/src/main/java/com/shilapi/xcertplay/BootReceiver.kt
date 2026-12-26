@@ -22,6 +22,11 @@ import com.shilapi.xcertplay.vehicle.adapters.pioneer.wireless.PioneerBootApFreq
 /** Starts DiPlay after boot and releases deferred third-party launch requests. */
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action == Intent.ACTION_MY_PACKAGE_REPLACED) {
+            PioneerCardStartupService.start(context)
+            return
+        }
+        if (intent.action == Intent.ACTION_BOOT_COMPLETED) PioneerCardStartupService.start(context)
         if (intent.action == UsbManager.ACTION_USB_DEVICE_ATTACHED) {
             if (!gateReady() && intent.hasExtra(UsbManager.EXTRA_DEVICE)) {
                 prepareBootAp(context, "usb_attached")

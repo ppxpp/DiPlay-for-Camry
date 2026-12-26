@@ -117,6 +117,22 @@ class CarPlayGlanceTest {
     }
 
     @Test
+    fun destinationDistanceDoesNotRequireManeuverDetails() {
+        withRouteClock { advance ->
+            CarPlayGlance.setConnected(true)
+            CarPlayGlance.onFrame(frame(0x5201) { u8(1, 1); u32(7, 12500) })
+            assertNull(CarPlayGlance.snapshot().maneuverType)
+            assertEquals(12500L, CarPlayGlance.snapshot().remainingMeters)
+            advance(30_000_000_000L)
+            assertNull(CarPlayGlance.snapshot().remainingMeters)
+            CarPlayGlance.onFrame(frame(0x5201) { u8(1, 1); u32(7, 900) })
+            assertEquals(900L, CarPlayGlance.snapshot().remainingMeters)
+            CarPlayGlance.onFrame(frame(0x5201) { u8(1, 2) })
+            assertNull(CarPlayGlance.snapshot().remainingMeters)
+        }
+    }
+
+    @Test
     fun otherMessagesChangeNothing() {
         CarPlayGlance.setConnected(true)
         val before = CarPlayGlance.snapshot()
