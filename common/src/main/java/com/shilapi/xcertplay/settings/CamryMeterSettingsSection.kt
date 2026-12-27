@@ -2,8 +2,10 @@ package com.shilapi.xcertplay.settings
 
 import android.content.Context
 import android.widget.LinearLayout
+import android.widget.TextView
 import com.shilapi.xcertplay.DiPlayPalette
 import com.shilapi.xcertplay.host.R
+import com.shilapi.xcertplay.hud.MeterPatch
 import com.shilapi.xcertplay.hud.ToyotaMeterSong
 
 /** Instrument-cluster media display settings shared by the home and in-session settings surfaces. */
@@ -60,6 +62,29 @@ internal object CamryMeterSettingsSection {
                         render()
                     },
                 ).rowView,
+                LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = theme.dp(context, ROW_GAP_DP) },
+            )
+            indexText(text(R.string.settings_camry_meter_patch_title))
+            root.addView(
+                SettingsWidgets.createSwitchRow(
+                    context = context,
+                    label = text(R.string.settings_camry_meter_patch_title),
+                    description = text(R.string.settings_camry_meter_patch_description),
+                    checked = MeterPatch.enabled(context),
+                    theme = theme,
+                    onChanged = { enabled ->
+                        MeterPatch.setEnabled(context, enabled)
+                        render()
+                    },
+                ).rowView,
+                LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = theme.dp(context, ROW_GAP_DP) },
+            )
+            root.addView(
+                TextView(context).apply {
+                    text = text(R.string.settings_camry_meter_patch_hint)
+                    textSize = 14f
+                    setTextColor(if (MeterPatch.enabled(context)) palette.warning else theme.textSecondary)
+                },
                 LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = theme.dp(context, ROW_GAP_DP) },
             )
         }

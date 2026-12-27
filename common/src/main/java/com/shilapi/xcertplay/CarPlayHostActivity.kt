@@ -1189,6 +1189,7 @@ open class CarPlayHostActivity : ComponentActivity() {
             ?.registerDisplayListener(clusterDisplayListener, mainHandler)
         initializeSessionLog()
         com.shilapi.xcertplay.hud.ToyotaMeterSong.init(applicationContext)
+        com.shilapi.xcertplay.hud.MeterPatch.init(applicationContext)
         lastConfiguration = Configuration(resources.configuration)
         darkMode = savedInstanceState?.getBoolean("carplay_night_active")
             ?: nightModeOrNull(resources.configuration.uiMode) ?: false
@@ -2510,6 +2511,7 @@ open class CarPlayHostActivity : ComponentActivity() {
         }
         phoneAudioDiagnostics = null
         com.shilapi.xcertplay.hud.MeterSongDiag.sink = null
+        com.shilapi.xcertplay.hud.DiPlayHudDiag.sink = null
         sessionLog?.append("Activity destroyed")
         sessionLog?.close()
         sessionLog = null
@@ -8380,6 +8382,10 @@ open class CarPlayHostActivity : ComponentActivity() {
             com.shilapi.xcertplay.AsyncDiagnosticLog.append(activeLog, message)
         }
         com.shilapi.xcertplay.hud.MeterSongDiag.sink = songDiag
+        val hudDiag: (String) -> Unit = { message ->
+            com.shilapi.xcertplay.AsyncDiagnosticLog.append(activeLog, message)
+        }
+        com.shilapi.xcertplay.hud.DiPlayHudDiag.sink = hudDiag
         // Telecom's phone audio lines belong next to the call's microphone lines in the report (#1214).
         val phoneAudio: (String) -> Unit = { message ->
             activeLog.append(formattedLogLine(message, System.currentTimeMillis()))

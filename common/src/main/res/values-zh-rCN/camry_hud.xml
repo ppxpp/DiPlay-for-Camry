@@ -28,4 +28,7 @@
     <string name="settings_camry_meter_song_description">把当前歌曲的标题、歌手和专辑写入原厂仪表；关闭后停止发送。</string>
     <string name="settings_camry_meter_persist_title">一直显示歌曲信息</string>
     <string name="settings_camry_meter_persist_description">不自动清除仪表歌曲信息，并定时刷新。</string>
+    <string name="settings_camry_meter_patch_title">0152 仪表增强（实验性）</string>
+    <string name="settings_camry_meter_patch_description">仅对白名单 0152 固件生效：通过 root 内存补丁让标题行显示 CarPlay、第三行显示专辑名。重启仪表服务后自动恢复。</string>
+    <string name="settings_camry_meter_patch_hint">默认关闭。固件不匹配时不会修改仪表，只在诊断日志记录失败。</string>
 </resources>
