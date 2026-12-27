@@ -17,6 +17,12 @@ import java.io.InterruptedIOException
 internal object PioneerBluetoothReadiness {
     private const val SETTLE_TIMEOUT_MILLIS = 20_000L
     private const val POLL_MILLIS = 250L
+    private const val PROFILE_STABLE_MILLIS = 1_500L
+    private const val PREFER_BOTH_MILLIS = 3_000L
+
+    enum class ProfileKind { HFP_ONLY, A2DP_ONLY, BOTH }
+
+    data class ReadyDevice(val device: PairedDevice, val profiles: Int, val kind: ProfileKind)
 
     /** True only when the Binder snapshot and the vendor SDK agree. */
     fun isReady(adapter: PioneerAdapter, device: PairedDevice): Boolean =
@@ -33,21 +39,65 @@ internal object PioneerBluetoothReadiness {
         cancelled: () -> Boolean,
         log: (String) -> Unit,
         timeoutMillis: Long = SETTLE_TIMEOUT_MILLIS,
-    ): PairedDevice {
-        val deadline=SystemClock.elapsedRealtime()+timeoutMillis
-        var announced=false
-        while(true) {
-            if(cancelled() || Thread.currentThread().isInterrupted)
+    ): PairedDevice = awaitStable(adapter, address, cancelled, log, timeoutMillis).device
+
+    /**
+     * Accept HFP-only, A2DP-only or both, but only after the connected profile
+     * mask has been stable for a short window. Prefer the normal HFP+A2DP state
+     * for up to [PREFER_BOTH_MILLIS], then accept a stable single profile.
+     */
+    fun awaitStable(
+        adapter: PioneerAdapter,
+        address: String,
+        cancelled: () -> Boolean,
+        log: (String) -> Unit,
+        timeoutMillis: Long = SETTLE_TIMEOUT_MILLIS,
+    ): ReadyDevice {
+        val deadline = SystemClock.elapsedRealtime() + timeoutMillis
+        val binder = PioneerBinder(log)
+        var announced = false
+        var firstQualifiedAt = 0L
+        var stableMask = -1
+        var stableSince = 0L
+        while (true) {
+            if (cancelled() || Thread.currentThread().isInterrupted)
                 throw InterruptedIOException("Vehicle Bluetooth readiness cancelled")
-            if(PioneerBluetoothSnapshot().connectedAddress(address)!=null) {
-                val device=runCatching { adapter.paired() }.getOrNull()
-                    ?.firstOrNull { PioneerBlueforceNative.sameAddress(it.address,address) }
-                if(device!=null && runCatching { adapter.isConnected(device) }.getOrDefault(false))return device
+            val now = SystemClock.elapsedRealtime()
+            val device = runCatching { adapter.paired() }.getOrNull()
+                ?.firstOrNull { PioneerBlueforceNative.sameAddress(it.address, address) }
+            val connected = PioneerBluetoothSnapshot().connectedAddress(address) != null
+            val profiles = if (device == null) 0 else
+                runCatching { binder.output(80, device.handle) }.getOrNull() ?: 0
+            val vendorConnected = device != null &&
+                runCatching { adapter.isConnected(device) }.getOrDefault(false)
+            val connecting = runCatching { adapter.query("isConnecting") }.getOrNull() == true
+            val qualified = connected && vendorConnected && !connecting && profiles and 0x03 != 0
+            if (!qualified) {
+                firstQualifiedAt = 0L
+                stableMask = -1
+                stableSince = 0L
+            } else {
+                if (firstQualifiedAt == 0L) firstQualifiedAt = now
+                if (profiles != stableMask) {
+                    stableMask = profiles
+                    stableSince = now
+                    log("Vehicle Bluetooth profile observed=$profiles; waiting for stability")
+                }
+                val stable = now - stableSince >= PROFILE_STABLE_MILLIS
+                if (stable && (profiles == 3 || now - firstQualifiedAt >= PREFER_BOTH_MILLIS)) {
+                    val kind = when (profiles and 0x03) {
+                        1 -> ProfileKind.HFP_ONLY
+                        2 -> ProfileKind.A2DP_ONLY
+                        else -> ProfileKind.BOTH
+                    }
+                    log("Vehicle Bluetooth profile ready=${kind.name} profiles=$profiles stableMs=${now - stableSince}")
+                    return ReadyDevice(device!!, profiles, kind)
+                }
             }
-            if(SystemClock.elapsedRealtime()>=deadline)throw failure()
-            if(!announced) {
-                announced=true
-                log("Vehicle Bluetooth connected; waiting for OEM profile state to settle (max ${timeoutMillis}ms)")
+            if (now >= deadline) throw failure()
+            if (!announced) {
+                announced = true
+                log("Vehicle Bluetooth connected; waiting for profile stability (max ${timeoutMillis}ms)")
             }
             Thread.sleep(POLL_MILLIS)
         }
