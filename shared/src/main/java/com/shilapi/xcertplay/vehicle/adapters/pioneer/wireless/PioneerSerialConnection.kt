@@ -154,8 +154,35 @@ internal class PioneerSerialConnection(
             check(PioneerBlueforceNative.open() == "OK") { "连接前重新注册失败" }
             owned = true // Even a timed-out/rejected IPC may have changed the server.
             val startResult = binder.startCandidate()
+            log("Pioneer serial startCandidate result=$startResult target=${device.address}")
             if (startResult != listOf(0)) {
-                profileConflict("iPhone 普通蓝牙已连接，但 CarPlay 串口启动被拒绝：返回值=$startResult；已停止自动重试")
+                if (startResult == listOf(-104)) {
+                    log("CarPlay 串口首次启动被拒绝：返回值=$startResult；重新确认目标手机蓝牙 profile")
+                    if (!idle()) {
+                        runCatching { binder.stopCandidate() }
+                        waitFor("-104 后串口释放", 8_000, cleanup = true) { idle() }
+                    }
+                    if (!idle()) runCatching { repair.clearIdle() }
+                    check(idle()) { "-104 后串口仍未空闲" }
+                    refreshStableDevice()
+                    ensureSelectedPhoneAppleSerial()
+                    check(idle()) { "-104 恢复后串口未保持空闲" }
+                    var callbackState = repair.audit()
+                    if (!callbackState.registered) callbackState = repair.repair()
+                    if (callbackState.ports.any { it.cached != 0 }) {
+                        callbackState = repair.clearIdle()
+                    }
+                    check(callbackState.registered && callbackState.ports.all {
+                        it.cached == 0 && !it.connected && it.lowerStatus == 0
+                    }) { "-104 恢复后先锋串口回调或缓存状态仍异常" }
+                    check(PioneerBlueforceNative.close() == 0) { "-104 后注销失败" }
+                    check(PioneerBlueforceNative.open() == "OK") { "-104 后重新注册失败" }
+                }
+                val retryStartResult = if (startResult == listOf(-104)) binder.startCandidate() else startResult
+                if (startResult == listOf(-104)) log("Pioneer serial startCandidate retry result=$retryStartResult target=${device.address}")
+                if (retryStartResult != listOf(0)) {
+                    profileConflict("iPhone 普通蓝牙已连接，但 CarPlay 串口启动被拒绝：返回值=$retryStartResult；已停止自动重试")
+                }
             }
             var cacheReady = runCatching {
                 waitFor("index0 连接", 20000) { binder.query(134, 0) == listOf(0, 1) }

@@ -20,16 +20,16 @@ class NavigationWidgetDistanceTest {
         assertEquals("990 m", distance(994))
         assertEquals("1.5 km", distance(1_530))
         assertEquals("9.9 km", distance(9_949))
-        assertEquals("12 km", distance(12_345))
+        assertEquals("12.3 km", distance(12_345))
     }
 
-    @Test fun aDistanceThatRoundsToOneKilometerIsShownInKilometers() {
-        assertEquals("1.0 km", distance(995))
-        assertEquals("1.0 km", distance(999))
+    @Test fun distancesJustUnderOneKilometerRoundInMeters() {
+        assertEquals("1000 m", distance(995))
+        assertEquals("1000 m", distance(999))
     }
 
-    @Test fun aDistanceThatRoundsToTenKilometersIsShownInWholeKilometers() {
-        assertEquals("10 km", distance(9_950))
-        assertEquals("10 km", distance(9_999))
+    @Test fun aDistanceOverTenKilometersKeepsOneDecimalPlace() {
+        assertEquals("10.0 km", distance(9_950))
+        assertEquals("10.0 km", distance(10_000))
     }
 }

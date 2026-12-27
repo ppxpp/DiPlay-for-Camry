@@ -32,8 +32,23 @@ class NavigationWidget : AppWidgetProvider() {
 internal object NavigationWidgetUpdater {
     private const val MIN_INTERVAL_MILLIS = 1_000L
     private const val PIONEER_RESEND_INTERVAL_MILLIS = 10_000L
+    private const val PIONEER_STARTUP_FAST_RESEND_INTERVAL_MILLIS = 1_000L
     private const val PIONEER_STARTUP_RESEND_INTERVAL_MILLIS = 2_000L
-    private const val PIONEER_STARTUP_WINDOW_MILLIS = 8_000L
+    private const val PIONEER_STARTUP_FAST_WINDOW_MILLIS = 3_000L
+    private const val PIONEER_STARTUP_WINDOW_MILLIS = 30_000L
+
+    private data class PioneerFace(val expression: String, val blessing: String)
+
+    private val pioneerFaces = listOf(
+        PioneerFace("^ω^", "常欢喜"),
+        PioneerFace("=ω=", "皆顺遂"),
+        PioneerFace("^▽^", "皆如意"),
+        PioneerFace("^3^", "心无忧"),
+        PioneerFace(">ω<", "岁长安"),
+        PioneerFace("^ε^", "长安宁"),
+        PioneerFace("^ω^", "常安康"),
+        PioneerFace("=ω=", "好心情"),
+    )
 
     private val worker = Handler(HandlerThread("diplay-widget").apply { start() }.looper)
     @Volatile private var context: Context? = null
@@ -41,6 +56,10 @@ internal object NavigationWidgetUpdater {
     private var pending = false // worker thread
     private var lastPioneerMessage: String? = null
     private var lastPioneerSentAt = 0L
+    private var pioneerFace: PioneerFace? = null
+    private var pioneerDesktopSeen = false
+    private var lastPioneerFaceSentAt: Long? = null
+    private var pioneerStartupFastUntil = 0L
     private var pioneerStartupUntil = 0L
     private val render = Runnable {
         pending = false
@@ -49,6 +68,21 @@ internal object NavigationWidgetUpdater {
         val glance = CarPlayGlance.snapshot()
         val pioneerCard = com.shilapi.xcertplay.pioneer.PioneerUsbPolicy.matchesDevice()
         if (pioneerCard) {
+            val inPioneerStartupWindow = lastRender <= pioneerStartupUntil
+            val resendInterval = when {
+                lastRender <= pioneerStartupFastUntil -> PIONEER_STARTUP_FAST_RESEND_INTERVAL_MILLIS
+                inPioneerStartupWindow -> PIONEER_STARTUP_RESEND_INTERVAL_MILLIS
+                else -> PIONEER_RESEND_INTERVAL_MILLIS
+            }
+            runCatching {
+                val lastFace = lastPioneerFaceSentAt
+                if (lastFace == null || lastRender - lastFace >= resendInterval) {
+                    val face = pioneerFace ?: pioneerFaces.random().also { pioneerFace = it }
+                    if (lastFace == null || inPioneerStartupWindow) sendPioneerScore(app, "0", face.blessing)
+                    sendPioneerScore(app, face.expression, "")
+                    lastPioneerFaceSentAt = lastRender
+                }
+            }
             runCatching {
                 val meters = glance.remainingMeters?.takeIf { it >= 0 }
                 val detail = when {
@@ -63,8 +97,6 @@ internal object NavigationWidgetUpdater {
                         .put("data", org.json.JSONObject().put("icon", "00").put("text", text)))
                 }
                 val message = messages.toString()
-                val resendInterval = if (lastRender <= pioneerStartupUntil)
-                    PIONEER_STARTUP_RESEND_INTERVAL_MILLIS else PIONEER_RESEND_INTERVAL_MILLIS
                 if (message != lastPioneerMessage ||
                     lastRender - lastPioneerSentAt >= resendInterval) {
                     app.sendBroadcast(Intent("com.gtmc.app.fengyunyx.widget.send.message")
@@ -74,7 +106,7 @@ internal object NavigationWidgetUpdater {
                     lastPioneerSentAt = lastRender
                 }
             }
-            schedule()
+            if (inPioneerStartupWindow) schedule()
         }
         val manager = AppWidgetManager.getInstance(app)
         val ids = runCatching { manager.getAppWidgetIds(ComponentName(app, NavigationWidget::class.java)) }.getOrNull()
@@ -92,12 +124,32 @@ internal object NavigationWidgetUpdater {
         refreshPioneerCard()
     }
 
-    fun refreshPioneerCard() {
+    fun refreshPioneerCard(desktopVisible: Boolean = false) {
         worker.post {
+            if (desktopVisible) {
+                if (pioneerDesktopSeen) pioneerFace = pioneerFaces.filter { it.expression != pioneerFace?.expression }.random()
+                pioneerDesktopSeen = true
+            }
             lastPioneerMessage = null
-            pioneerStartupUntil = SystemClock.elapsedRealtime() + PIONEER_STARTUP_WINDOW_MILLIS
+            lastPioneerFaceSentAt = null
+            val startupAt = SystemClock.elapsedRealtime()
+            pioneerStartupFastUntil = startupAt + PIONEER_STARTUP_FAST_WINDOW_MILLIS
+            pioneerStartupUntil = startupAt + PIONEER_STARTUP_WINDOW_MILLIS
             schedule()
         }
+    }
+
+    private fun sendPioneerScore(app: Context, score: String, unit: String) {
+        val payload = org.json.JSONObject()
+            .put("resultCode", 1)
+            .put("errorMsg", "")
+            .put("title", "")
+            .put("unit", unit)
+            .put("score", score)
+            .put("tag", "")
+        app.sendBroadcast(Intent("com.gtmc.app.fengyunyx.widget.send.score")
+            .setComponent(ComponentName("jp.pioneer.ceam.thirdpartyservice", "com.gtmc.app.fengyunyx.widget.WidgetReceiver"))
+            .putExtra("score", payload.toString()))
     }
 
     private fun schedule() {
@@ -164,12 +216,9 @@ internal object NavigationWidgetUpdater {
         else -> R.drawable.ic_maneuver_straight
     }
 
-    // Each form ends where its rounding would reach the next unit: 995 m is "1.0 km", not "1000 m",
-    // and 9,950 m is "10 km", not "10.0 km".
     internal fun distance(context: Context, meters: Long): String = when {
-        meters < 995 -> context.getString(R.string.widget_distance_meters, ((meters + 5) / 10 * 10).toInt())
-        meters < 9_950 -> context.getString(R.string.widget_distance_km_decimal, meters / 1000.0)
-        else -> context.getString(R.string.widget_distance_km, ((meters + 500) / 1000).toInt())
+        meters < 1_000 -> context.getString(R.string.widget_distance_meters, ((meters + 5) / 10 * 10).toInt())
+        else -> context.getString(R.string.widget_distance_km_decimal, meters / 1000.0)
     }
 
     private fun duration(context: Context, seconds: Long): String {

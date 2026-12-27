@@ -58,6 +58,7 @@ object PioneerVehicleWireless {
         fun awaitOemConnection() {
             PioneerBluetoothWait.await(context,{
                 selectedAddress=snapshot.connectedAddress(target)
+                log("Pioneer preflight target=${target ?: "<auto>"} connectedAddress=${selectedAddress ?: "<none>"}")
                 if(firstRead) { firstRead=false;runCatching { initialState(selectedAddress!=null) } }
                 selectedAddress!=null
             },cancelled::get,waiting,log,deadlineMillis=bluetoothDeadline)
@@ -129,6 +130,8 @@ object PioneerVehicleWireless {
         // HFP-first/A2DP-later transition instead of failing with "Bluetooth not connected".
         val selected=PioneerBluetoothReadiness.await(
             adapter,checkNotNull(selectedAddress),cancelled::get,log)
+        val selectedProfiles=PioneerBinder(log).output(80,selected.handle)
+        log("Pioneer preflight ready target=${selected.address} profiles=${selectedProfiles ?: "<unknown>"}")
         PioneerBlueforceNative.verifyRuntime()
         val baseline=PioneerCallbackRepair(context,cancelled,log).audit()
         val active=baseline.ports.filter { it.connected || it.lowerStatus!=0 }
@@ -271,11 +274,14 @@ object PioneerVehicleWireless {
         val phones=adapter.paired()
         val resolvedTarget=target?.takeIf { it.isNotBlank() }
             ?: PioneerBluetoothSnapshot(log).connectedAddress(null)
+        log("Pioneer serial target configured=${target ?: "<auto>"} resolved=${resolvedTarget ?: "<none>"} paired=${phones.joinToString { it.address }}")
         val device=phones.singleOrNull {
             resolvedTarget!=null && PioneerBlueforceNative.sameAddress(it.address,resolvedTarget)
         }
         checkNotNull(device) { "Select an iPhone paired in the original vehicle Bluetooth settings" }
         val verified=PioneerBluetoothReadiness.await(adapter,device.address,cancelled::get,log)
+        val verifiedProfiles=PioneerBinder(log).output(80,verified.handle)
+        log("Pioneer serial target ready address=${verified.address} profiles=${verifiedProfiles ?: "<unknown>"}")
         val connection=PioneerSerialConnection(context,adapter,cancelled,log,verified)
         val lease=Connection(connection,requireLocalAddress(adapter),verified.address,log)
         leases.claim(lease)
