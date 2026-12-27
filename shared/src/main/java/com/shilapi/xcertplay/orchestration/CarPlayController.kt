@@ -1063,7 +1063,10 @@ class CarPlayController(
             com.shilapi.xcertplay.pioneer.PioneerUsbPolicy.enabled(appContext) &&
             !com.shilapi.xcertplay.pioneer.PioneerMediaControlSettings.acceptsPlayback(appContext)
 
-    fun sendMediaButton(index: Int, source: String): Boolean {
+    fun sendMediaButton(index: Int, source: String): Boolean = sendMediaButton(index, source, null)
+
+    /** A physical key belongs to the session that registered its callback. */
+    fun sendMediaButton(index: Int, source: String, expectedSession: Any?): Boolean {
         val safeSource = source.take(80).replace(Regex("[^A-Za-z0-9_.:-]"), "_")
         if (closed) {
             audioControlLog("command=$index source=$safeSource outcome=rejected_closed")
@@ -1074,13 +1077,21 @@ class CarPlayController(
             // Consume ignored bridge commands successfully so the companion cannot fall back to its player.
             return true
         }
-        val revision = mediaIntentRevision.incrementAndGet()
         val session = activeSession
+        if (expectedSession != null && (session == null || session !== expectedSession || session.isClosed)) {
+            audioControlLog("command=$index source=$safeSource outcome=rejected_stale_wheel_session")
+            return false
+        }
+        val revision = mediaIntentRevision.incrementAndGet()
         audioControlLog("command=$index source=$safeSource revision=$revision phonePlaying=${nowPlayingSnapshot().playing} outcome=${if (session == null) "rejected_no_session" else "enqueue"}")
         if (session == null) return false
         return try {
             if ((LocalConnectionExperiments.TOUCH_COALESCING || com.shilapi.xcertplay.pioneer.PioneerDebugRuntime.touchCoalescingComparisonEnabled)) pioneerTouchQueue.barrier()
             touchExecutor.execute {
+                if (expectedSession != null && (closed || activeSession !== expectedSession || session.isClosed)) {
+                    audioControlLog("command=$index source=$safeSource revision=$revision outcome=rejected_stale_wheel_session")
+                    return@execute
+                }
                 if (blocksVehiclePlayback(index, safeSource)) {
                     audioControlLog("command=$index source=$safeSource revision=$revision outcome=ignored_vehicle_playback_disabled")
                     return@execute

@@ -81,4 +81,26 @@ class CamryMediaControlIntegrationTest {
         controller.close()
         assertFalse(controller.sendMediaButton(CarPlayMediaButton.PLAY, "vehicle_companion"))
     }
+
+    @Test fun keyManagerMediaButtonIsScopedToRegisteringSession() {
+        assertTrue(controller.sendMediaButton(CarPlayMediaButton.NEXT, "vehicle_key_manager", phone))
+        drain()
+        verify(phone).sendMedia(CarPlayMediaButton.NEXT); clearInvocations(phone)
+        assertFalse(controller.sendMediaButton(CarPlayMediaButton.NEXT, "vehicle_key_manager", Any()))
+        drain()
+        verifyNoInteractions(phone)
+    }
+
+    @Test fun keyManagerMediaButtonQueuedForPreviousSessionIsDropped() {
+        val entered = CountDownLatch(1)
+        val unblock = CountDownLatch(1)
+        queue.execute { entered.countDown(); unblock.await(3, TimeUnit.SECONDS) }
+        assertTrue(entered.await(3, TimeUnit.SECONDS))
+        assertTrue(controller.sendMediaButton(CarPlayMediaButton.PREVIOUS, "vehicle_key_manager", phone))
+        val replacement = mock(AirPlaySession::class.java)
+        controller.javaClass.getDeclaredField("activeSession").apply { isAccessible = true }.set(controller, replacement)
+        unblock.countDown(); drain()
+        verify(phone, never()).sendMedia(CarPlayMediaButton.PREVIOUS)
+        verify(replacement, never()).sendMedia(anyInt())
+    }
 }

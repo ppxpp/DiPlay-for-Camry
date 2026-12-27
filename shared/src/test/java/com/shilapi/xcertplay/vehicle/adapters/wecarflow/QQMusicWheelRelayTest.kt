@@ -81,4 +81,29 @@ class QQMusicWheelRelayTest {
         assertFalse(deliver(client(), 99))
         assertTrue(commands.isEmpty())
     }
+
+    @Test fun suppressedCompanionControlsAreAcknowledgedWithoutForwarding() {
+        val client = QQMusicPlaybackGuardClient(RuntimeEnvironment.getApplication(), {}, {},
+            { commands.add(it); true }, {}, suppressControl = { true })
+        for (code in listOf(1, 2)) {
+            for (command in listOf(1, 2, 4, 5)) {
+                assertTrue(deliver(client, command, code = code))
+            }
+        }
+        assertTrue(commands.isEmpty())
+        client.close()
+        assertFalse(deliver(client, 4, code = 1))
+        assertTrue(commands.isEmpty())
+    }
+
+    @Test fun suppressionForwardsUntilDirectSteeringBecomesReady() {
+        var directReady = false
+        val client = QQMusicPlaybackGuardClient(RuntimeEnvironment.getApplication(), {}, {},
+            { commands.add(it); true }, {}, suppressControl = { directReady })
+        assertTrue(deliver(client, 4))
+        assertEquals(listOf(MediaCommand.NEXT), commands)
+        directReady = true
+        assertTrue(deliver(client, 4, event = "$signature:another-press"))
+        assertEquals(listOf(MediaCommand.NEXT), commands)
+    }
 }

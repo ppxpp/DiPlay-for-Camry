@@ -48,6 +48,13 @@ internal object DiPlayVehicleIntegration {
             }, { message ->
                 Log.e("DiPlay-Vehicle", message)
                 com.shilapi.xcertplay.pioneer.PioneerDebugRuntime.log(context, message)
+            }, sendWheelCommand = { token, command ->
+                val index = when (command) {
+                    MediaCommand.NEXT -> CarPlayMediaButton.NEXT
+                    MediaCommand.PREVIOUS -> CarPlayMediaButton.PREVIOUS
+                    else -> null
+                }
+                index != null && next.sendMediaButton(index, "vehicle_key_manager", token)
             })
         } catch (error: Throwable) {
             recovery?.close()
