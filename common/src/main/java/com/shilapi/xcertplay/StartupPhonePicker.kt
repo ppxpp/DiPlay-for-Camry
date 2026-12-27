@@ -88,6 +88,40 @@ internal object StartupPhonePicker {
         return Decision.Ask(choices, fallback)
     }
 
+    /** A phone the vehicle's own Bluetooth list reports at boot (vehicle hotspot mode). */
+    data class BootCandidate(
+        val address: String,
+        val name: String,
+        val present: Boolean,
+        val connected: Boolean,
+    )
+
+    /** The boot-path counterpart of [Decision], driven by the vehicle's paired list. */
+    sealed interface BootDecision {
+        data class Auto(val address: String) : BootDecision
+        data class Ask(val choices: List<BootCandidate>, val fallbackAddress: String) : BootDecision
+    }
+
+    /**
+     * Picks the phone for an automatic wireless start from the vehicle's paired list. The last
+     * connected phone stays the default; when several phones look present the driver is asked.
+     */
+    fun decideBoot(candidates: List<BootCandidate>, lastConnectedAddress: String?): BootDecision {
+        val last = candidates.firstOrNull {
+            it.address.equals(lastConnectedAddress, ignoreCase = true)
+        } ?: candidates.firstOrNull()
+        ?: return BootDecision.Auto(lastConnectedAddress ?: "")
+        val present = candidates.filter { it.present || it.connected }
+        return when {
+            present.size >= 2 -> BootDecision.Ask(
+                present.sortedWith(compareBy { !it.address.equals(last.address, ignoreCase = true) }),
+                last.address,
+            )
+            present.size == 1 -> BootDecision.Auto(present.single().address)
+            else -> BootDecision.Auto(last.address)
+        }
+    }
+
     /** One diagnostic report line. It holds no device names or addresses. */
     fun diagnosticLine(enabled: Boolean): String =
         "Startup iPhone question: ask_which_iphone=$enabled; since app start: " +

@@ -1290,4 +1290,12 @@
     <string name="settings_cluster_song_worker_hint">Keeps one writer running over ADB instead of starting one for each update, and takes the music source ID from the car’s own software. Try it if the music card does not update; leave it off if it already works. Applies at once.</string>
     <string name="settings_ambient_short_beats">Keep short beats</string>
     <string name="settings_ambient_short_beats_description">A beat that falls between two lamp updates still reaches the lamps. The lamps may pulse more often. Changes apply after saving.</string>
+    <string name="phone_bt_connected">Bluetooth connected</string>
+    <string name="phone_last_connected">Last connected</string>
+    <string name="phone_not_connected">Not connected</string>
+    <string name="phone_selected">Selected</string>
+    <string name="switching_bluetooth_to">Switching Bluetooth to %1$s…</string>
+    <string name="switched_to_phone">Switched to %1$s</string>
+    <string name="switch_phone_failed">Switch failed. Check both iPhones have Bluetooth on and are in the car.</string>
+    <string name="switch_phone_failed_rolled_back">Switch failed; restored %1$s. Check the other iPhone has Bluetooth on and is in the car.</string>
 </resources>

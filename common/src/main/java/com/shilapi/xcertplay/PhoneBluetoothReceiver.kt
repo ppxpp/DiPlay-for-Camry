@@ -13,12 +13,7 @@ import android.util.Log
 /** Optional Bluetooth wake-up path for the iPhone the user selected in connection setup. */
 class PhoneBluetoothReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action != BluetoothDevice.ACTION_ACL_CONNECTED ||
-            !DiPlayPreferences.connectOnPhoneBluetooth(context) ||
-            CarPlayBackgroundSession.hasProjection()) return
-        val selected = DiPlayPreferences.phoneAddress(context) ?: return
-        if (Build.VERSION.SDK_INT >= 31 &&
-            context.checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) return
+        if (intent.action != BluetoothDevice.ACTION_ACL_CONNECTED) return
         val device = if (Build.VERSION.SDK_INT >= 33) {
             intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)
         } else {
@@ -26,6 +21,14 @@ class PhoneBluetoothReceiver : BroadcastReceiver() {
             intent.getParcelableExtra<BluetoothDevice>(BluetoothDevice.EXTRA_DEVICE)
         } ?: return
         val address = runCatching { device.address }.getOrNull() ?: return
+        // Any phone that joins the car's Bluetooth this boot counts as present for the boot picker,
+        // even when the wake-up path below is disabled or it is not the selected iPhone.
+        runCatching { DiPlayPreferences.recordAclSeenThisBoot(context, address) }
+        if (!DiPlayPreferences.connectOnPhoneBluetooth(context) ||
+            CarPlayBackgroundSession.hasProjection()) return
+        val selected = DiPlayPreferences.phoneAddress(context) ?: return
+        if (Build.VERSION.SDK_INT >= 31 &&
+            context.checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) return
         if (!address.equals(selected, ignoreCase = true)) return
 
         // The car can send several ACL events during one wake-up. Commit before launching so

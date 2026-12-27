@@ -6203,6 +6203,14 @@ open class CarPlayHostActivity : ComponentActivity() {
                         installIphoneCornerMask(session, pending.second.first, pending.second.second)
                     } else clearIphoneCornerMask()
                     CarPlayBackgroundSession.active = true
+                    if (wirelessEnabled) {
+                        DiPlayPreferences.phoneAddress(this@CarPlayHostActivity)?.let { address ->
+                            DiPlayPreferences.saveLastConnectedPhone(
+                                this@CarPlayHostActivity, address,
+                                DiPlayPreferences.phoneName(this@CarPlayHostActivity),
+                            )
+                        }
+                    }
                     LastConnectionProblem.clear(this@CarPlayHostActivity)
                     showConnectionHelp(null)
                     callPopupSessionReady = true
