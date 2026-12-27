@@ -37,4 +37,8 @@
     <string name="settings_camry_meter_icon_iqt">IQT default</string>
     <string name="settings_camry_meter_icon_ipod">iPod icon</string>
     <string name="settings_camry_meter_icon_music">Music note</string>
+    <string name="settings_camry_hud_guidance_mode">HUD guidance mode</string>
+    <string name="settings_camry_hud_guidance_tbt">TBT turn-by-turn (default)</string>
+    <string name="settings_camry_hud_guidance_arrow">Plain arrow (experimental)</string>
+    <string name="settings_camry_hud_guidance_hint">Plain arrow was reported not to display on some head units; keep TBT unless testing.</string>
 </resources>

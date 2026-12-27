@@ -37,4 +37,8 @@
     <string name="settings_camry_meter_icon_iqt">爱趣听默认</string>
     <string name="settings_camry_meter_icon_ipod">iPod 图标</string>
     <string name="settings_camry_meter_icon_music">音乐符</string>
+    <string name="settings_camry_hud_guidance_mode">HUD 引导模式</string>
+    <string name="settings_camry_hud_guidance_tbt">TBT 逐路口引导（默认）</string>
+    <string name="settings_camry_hud_guidance_arrow">普通箭头（实验性）</string>
+    <string name="settings_camry_hud_guidance_hint">部分车机上普通箭头可能不显示；除非正在验证，建议保持 TBT。</string>
 </resources>
