@@ -75,6 +75,7 @@ class Iap2WiredControlClient(
         var startAgainDecided = false
         val location = Iap2LocationReporter(locationProvider, onProgress)
         val vehicleStatus = Iap2VehicleStatusReporter(vehicleStatusProvider, onProgress)
+        val routeGuidanceRefresh = Iap2RouteGuidanceRefresh()
         try {
             while (true) {
                 if (LocalConnectionExperiments.WIRED_START_REQUEST_RETRIES && carPlayStartSessions > 0 && startRetries < 3 && startRequests < maxStartRequests && retryNetworkReady() && System.nanoTime() >= nextStartRetry) {
@@ -88,6 +89,10 @@ class Iap2WiredControlClient(
                 val remaining = remainingMillis(deadlineNanos)
                 if (remaining == 0L) {
                     return Iap2WiredControlResult(Iap2WiredControlTerminal.TIMED_OUT, stage, forwardedFrames, carPlayStartSessions)
+                }
+                routeGuidanceRefresh.retryIfDue()?.let { attempt ->
+                    send(Iap2ControlMessages.startRouteGuidanceUpdates(), deadlineNanos)
+                    onProgress("iap2 tx=0x5200 start-route-guidance-updates retry count=$attempt")
                 }
                 location.tick { send(it, deadlineNanos) }
                 vehicleStatus.tick { send(it, deadlineNanos) }
@@ -105,11 +110,13 @@ class Iap2WiredControlClient(
                         }
                     }
                 }
-                val pollTimeout = (if (LocalConnectionExperiments.SHORT_CONTROL_POLL)
+                var pollTimeout = if (LocalConnectionExperiments.SHORT_CONTROL_POLL)
                     minOf(1_000L, vehicleStatus.pollTimeout(location.pollTimeout(remaining)))
-                else vehicleStatus.pollTimeout(location.pollTimeout(remaining))).let {
-                    if (startAgainPending) minOf(it, START_AGAIN_POLL_MILLIS) else it
+                else vehicleStatus.pollTimeout(location.pollTimeout(remaining))
+                routeGuidanceRefresh.pollTimeoutMillis()?.let {
+                    pollTimeout = minOf(pollTimeout, it.coerceAtLeast(1L))
                 }
+                if (startAgainPending) pollTimeout = minOf(pollTimeout, START_AGAIN_POLL_MILLIS)
                 val incoming = session.recv(pollTimeout)
                 if (incoming == null) {
                     if (session.isClosed) {
@@ -129,6 +136,10 @@ class Iap2WiredControlClient(
                         )
                     }
                     continue
+                }
+
+                if (routeGuidanceRefresh.onReceivedMessage(incoming.messageId)) {
+                    onProgress("iap2 route-guidance-update seen; 0x5200 retries stopped")
                 }
 
                 when (incoming.messageId) {

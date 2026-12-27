@@ -4,6 +4,7 @@
 .vscode/
 
 # Gradle and local tooling
+node_modules/
 .gradle/
 .kotlin/
 .android-sdk/

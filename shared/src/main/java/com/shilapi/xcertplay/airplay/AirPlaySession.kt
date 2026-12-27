@@ -266,12 +266,16 @@ class AirPlaySession(
         clearClusterContent()
         safeClose(socket)
         try {
-            media.onSessionClosed(this)
-        } catch (error: Exception) {
-            Log.w(TAG, "airplay media stream teardown failed", error)
+            if (notified.compareAndSet(false, true)) listener.onSessionEnded(this)
+        } finally {
+            try {
+                media.onSessionClosed(this)
+            } catch (error: Exception) {
+                Log.w(TAG, "airplay media stream teardown failed", error)
+            } finally {
+                teardown()
+            }
         }
-        teardown()
-        if (notified.compareAndSet(false, true)) listener.onSessionEnded(this)
     }
 
     /** Stable identity of the usable primary screen; replaced on SETUP, absent after teardown/close. */
@@ -607,6 +611,8 @@ class AirPlaySession(
             ),
         )
 
+    private var disconnectAfterControlResponse = false
+
     private fun runControl() {
         com.shilapi.xcertplay.network.TcpLiveness.configure(socket) { debugLog(it) }
         val input = BufferedInputStream(socket.getInputStream())
@@ -729,6 +735,10 @@ class AirPlaySession(
                 if (setupAnswered) com.shilapi.xcertplay.pioneer.PioneerLwipRuntime
                     .milestone(lwipSession, "setup")?.let { listener.onDebugLog(it) }
                 notifySetupResponseSent()
+                if (disconnectAfterControlResponse) {
+                    closeReason = "peer full teardown"
+                    break
+                }
             }
         } catch (error: Exception) {
             closeReason = "control I/O failed: ${error.message ?: error.javaClass.simpleName}"
@@ -1036,7 +1046,12 @@ class AirPlaySession(
         if (type == "modesChanged") {
             val resources = (params["resources"] as? List<*>)?.mapNotNull { asMap(it) }
                 ?.map { resource -> resource.filterKeys { it in setOf("resourceID", "entity", "owner", "borrower", "transferType") } }
-            debugLog("Audio lifecycle: modesChanged resources=$resources")
+            val appStates = (params["appStates"] as? List<*>)?.take(8)?.mapNotNull { asMap(it) }
+                ?.map { state -> state.filter { (key, value) ->
+                    key in setOf("appStateID", "speechMode", "state") &&
+                        (value is Number || value is Boolean)
+                } }
+            debugLog("Audio lifecycle: modesChanged resources=$resources appStates=$appStates")
         }
         val data = params["data"]
         if (streamId != null && (data is ByteArray || data is BplistCodec.DataSlice)) {
@@ -1096,7 +1111,7 @@ class AirPlaySession(
         if (types == null || STREAM_TYPE_MAIN_SCREEN in types) mainScreenToken = null
         if (types == null || STREAM_TYPE_ALT_SCREEN in types) clearClusterContent()
         if (types == null) {
-            activeStreams.toList().forEach { media.onTeardown(this, it) }
+            disconnectAfterControlResponse = true
             activeStreams.clear()
         } else {
             types.forEach { type -> if (activeStreams.remove(type)) media.onTeardown(this, type) }

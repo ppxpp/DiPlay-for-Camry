@@ -58,8 +58,15 @@ val buildPioneerWirelessAssets by tasks.registering(PioneerGeneratedAssets::clas
     assetsDirectory.set(layout.buildDirectory.dir("generated/wireless-assets"))
     commandLine("bash",file("scripts/build-wireless-assets.sh").absolutePath)
 }
+val buildPioneerCardLogoAssets by tasks.registering(PioneerGeneratedAssets::class) {
+    inputs.files(file("src/main/hud-filter/card-logo.js"), file("src/main/hud-filter/card-logo-agent.js"),
+        file("scripts/build-card-logo-assets.py"))
+    assetsDirectory.set(layout.buildDirectory.dir("generated/card-logo-assets"))
+    commandLine("python3", file("scripts/build-card-logo-assets.py").absolutePath)
+}
 // Declare producers, rather than static folders, so AGP merges the just-built payloads.
 androidComponents.onVariants { variant ->
+    variant.sources.assets?.addGeneratedSourceDirectory(buildPioneerCardLogoAssets) { it.assetsDirectory }
     variant.sources.assets?.addGeneratedSourceDirectory(buildPioneerWirelessAssets) { it.assetsDirectory }
     variant.sources.assets?.addGeneratedSourceDirectory(buildPioneerHudFilterAssets) { it.assetsDirectory }
 }

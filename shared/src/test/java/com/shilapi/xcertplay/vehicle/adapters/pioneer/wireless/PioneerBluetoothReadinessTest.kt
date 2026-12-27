@@ -6,6 +6,14 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PioneerBluetoothReadinessTest {
+    @Test fun serialProfileDoesNotChangePhoneProfileStability() {
+        assertEquals(3, PioneerBluetoothReadiness.phoneProfiles(3))
+        assertEquals(3, PioneerBluetoothReadiness.phoneProfiles(131))
+        assertEquals(1, PioneerBluetoothReadiness.phoneProfiles(129))
+        assertEquals(2, PioneerBluetoothReadiness.phoneProfiles(130))
+        assertEquals(0, PioneerBluetoothReadiness.phoneProfiles(128))
+    }
+
     @Test fun onlyTheVendorConnectedStateCanStartTheHandshake() {
         PioneerBluetoothReadiness.requireConnected(3,3)
         for(state in listOf(-1,0,1,2,4)) {

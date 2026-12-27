@@ -20,6 +20,7 @@ internal object PioneerDebugIntegration {
 
     fun ensure(context: Context) {
         val app = context.applicationContext
+        PioneerCardStartupService.start(app)
         if (!PioneerDebugRuntime.automaticStartEnabled(app)) return
         if (cacheCleanupStarted.compareAndSet(false, true)) {
             Thread({

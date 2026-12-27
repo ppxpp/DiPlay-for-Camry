@@ -125,6 +125,19 @@ internal class PioneerBluetoothSnapshot(private val log: (String) -> Unit = {},
         )
     }
 
+    fun connectedIphone(): PioneerVehicleWireless.Phone? {
+        val address = connectedAddress(null) ?: return null
+        val device = devices().singleOrNull {
+            PioneerBlueforceNative.sameAddress(it.address, address)
+        } ?: return null
+        val supported = read(79, device.handle) { reply ->
+            check(reply.dataAvail() == 4)
+            reply.readInt()
+        } ?: return null
+        if (supported and 0x80 == 0) return null
+        return PioneerVehicleWireless.Phone(string(75, device.handle).orEmpty().ifBlank { "iPhone" }, address)
+    }
+
     fun connectedAddress(target: String?): String? {
         // Re-read handles each time: the OEM can recreate them during boot/reconnection.
         val devices=devices()

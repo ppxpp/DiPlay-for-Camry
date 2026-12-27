@@ -12,7 +12,7 @@ class DiPlayLauncherActivity : Activity() {
         com.shilapi.xcertplay.hud.ToyotaMeterSong.init(this)
         com.shilapi.xcertplay.hud.MeterPatch.init(this)
         val resumeProjection = Disclaimer.acceptedForCurrentVersion(this) &&
-            DiPlayActivity.isDefaultEntry(intent) && CarPlayBackgroundSession.hasProjection()
+            DiPlayActivity.isDefaultEntry(intent) && CarPlayBackgroundSession.canResumeFromLaunch(this)
         val target = if (resumeProjection) CarPlayHostActivity::class.java else DiPlayActivity::class.java
         PioneerDebugRuntime.log(this, "UI_ROUTE launcher dispatch=${target.simpleName} session=${CarPlayBackgroundSession.hasSession()} host=${CarPlayBackgroundSession.hasHost()}")
         val next = Intent(intent).setClass(this, target)

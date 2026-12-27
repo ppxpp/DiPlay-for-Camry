@@ -29,6 +29,8 @@ internal object PioneerBluetoothReadiness {
 
     data class ReadyDevice(val device: PairedDevice, val profiles: Int, val kind: ProfileKind)
 
+    internal fun phoneProfiles(profiles: Int): Int = profiles and 0x03
+
     /**
      * A recent successful readiness observation for one phone. Reconnecting the same
      * phone shortly afterwards can reuse it instead of waiting out the full stability
@@ -97,14 +99,15 @@ internal object PioneerBluetoothReadiness {
                 stableMask = -1
                 stableSince = 0L
             } else {
+                val phoneMask = phoneProfiles(profiles)
                 val cached = proof.get()
                 if (cached != null &&
                     cached.address.equals(address, ignoreCase = true) &&
-                    (cached.profiles and 0x03) == (profiles and 0x03) &&
+                    (cached.profiles and 0x03) == phoneMask &&
                     now - cached.atMillis in 0L until PROOF_REUSE_MILLIS
                 ) {
-                    if (profiles != stableMask) {
-                        stableMask = profiles
+                    if (phoneMask != stableMask) {
+                        stableMask = phoneMask
                         stableSince = now
                     }
                     val sinceAccepted = now - cached.lastAcceptedAtMillis
@@ -118,12 +121,12 @@ internal object PioneerBluetoothReadiness {
                     }
                 }
                 if (firstQualifiedAt == 0L) firstQualifiedAt = now
-                if (profiles != stableMask) {
+                if (phoneMask != stableMask) {
                     log("Vehicle Bluetooth profile observed=$profiles; waiting for stability")
-                    stableMask = profiles
+                    stableMask = phoneMask
                     stableSince = now
                 }
-                val both = (profiles and 0x03) == BOTH_PROFILES
+                val both = phoneMask == BOTH_PROFILES
                 val stableMs = if (both) PROFILE_STABLE_BOTH_MILLIS else PROFILE_STABLE_MILLIS
                 if (now - stableSince >= stableMs) {
                     // When the phone is not configured for HFP there is nothing more to

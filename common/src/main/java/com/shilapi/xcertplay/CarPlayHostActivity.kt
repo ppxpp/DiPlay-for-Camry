@@ -6241,6 +6241,50 @@ open class CarPlayHostActivity : ComponentActivity() {
     private fun createSessionListener(controllerGeneration: Int): AirPlaySessionListener =
         object : AirPlaySessionListener {
             private val diagnosticLog = sessionLog
+            private var apDisconnectReceiver: android.content.BroadcastReceiver? = null
+            private var apDisconnectGeneration = 0
+
+            private fun stopApDisconnectMonitor() {
+                apDisconnectGeneration++
+                apDisconnectReceiver?.let { runCatching { unregisterReceiver(it) } }
+                apDisconnectReceiver = null
+            }
+
+            private fun startApDisconnectMonitor(session: AirPlaySession) {
+                stopApDisconnectMonitor()
+                if (!wirelessEnabled || wirelessHotspotMode != WirelessHotspotMode.PIONEER_VEHICLE ||
+                    !com.shilapi.xcertplay.pioneer.PioneerUsbPolicy.matchesDevice()) return
+                val generation = apDisconnectGeneration
+                val receiver = object : android.content.BroadcastReceiver() {
+                    override fun onReceive(context: android.content.Context, intent: Intent) {
+                        if (intent.action != "jp.pioneer.ceam.AP_STA_CONNECT_CHANGED" ||
+                            intent.getBooleanExtra("connected", true)) return
+                        Thread({
+                            try {
+                                Thread.sleep(1_500)
+                                repeat(2) { sample ->
+                                    val result = com.shilapi.xcertplay.pioneer.PioneerRootSession.request(
+                                        applicationContext, "PROBE",
+                                        org.json.JSONObject().put("action", "AP_STATION_COUNT"), 6_000,
+                                    ) { !shuttingDown.get() }
+                                    if (result.getInt("count") != 0) return@Thread
+                                    if (sample == 0) Thread.sleep(1_000)
+                                }
+                                runOnUiThread {
+                                    if (generation != apDisconnectGeneration || activeAirPlaySession !== session ||
+                                        controllerGeneration != restartGeneration || shuttingDown.get()) return@runOnUiThread
+                                    returnToDesktopAfterDisconnect("Pioneer AP has no associated stations")
+                                }
+                            } catch (failure: Exception) {
+                                appendLog("AP disconnect confirmation unavailable; keeping CarPlay session: ${failure.message}")
+                            }
+                        }, "pioneer-ap-disconnect-check").apply { isDaemon = true; start() }
+                    }
+                }
+                apDisconnectReceiver = receiver
+                val filter = IntentFilter("jp.pioneer.ceam.AP_STA_CONNECT_CHANGED")
+                ContextCompat.registerReceiver(this@CarPlayHostActivity, receiver, filter, ContextCompat.RECEIVER_EXPORTED)
+            }
 
             override fun onCornerMask(session: AirPlaySession, png: ByteArray, displayWidth: Int) {
                 runOnUiThread {
@@ -6259,12 +6303,15 @@ open class CarPlayHostActivity : ComponentActivity() {
                         return@runOnUiThread
                     }
                     activeAirPlaySession = session
+                    startApDisconnectMonitor(session)
                     if (!session.hasRenderedMainFrame) clusterSurface?.let { sink?.clearSurface(SCREEN_TYPE_ALT, it) }
                     val pending = pendingIphoneCornerMask
                     if (pending?.first === session) {
                         installIphoneCornerMask(session, pending.second.first, pending.second.second)
                     } else clearIphoneCornerMask()
                     CarPlayBackgroundSession.active = true
+                    CarPlayBackgroundSession.disconnected = false
+                    enableAutoStartAfterFirstWirelessSession()
                     sessionActiveAtMillis = SystemClock.elapsedRealtime()
                     if (wirelessEnabled) {
                         DiPlayPreferences.phoneAddress(this@CarPlayHostActivity)?.let { address ->
@@ -6322,6 +6369,7 @@ open class CarPlayHostActivity : ComponentActivity() {
             }
 
             override fun onSessionEnded(session: AirPlaySession) {
+                if (activeAirPlaySession === session) stopApDisconnectMonitor()
                 runOnUiThread {
                     val active = activeAirPlaySession
                     if (active != null && active !== session) {
@@ -6330,29 +6378,39 @@ open class CarPlayHostActivity : ComponentActivity() {
                         return@runOnUiThread
                     }
                     if (controllerGeneration != restartGeneration || startupRetryStopped) return@runOnUiThread
+                    if (active != null && com.shilapi.xcertplay.pioneer.PioneerUsbPolicy.matchesDevice()) {
+                        returnToDesktopAfterDisconnect("AirPlay session ended")
+                        return@runOnUiThread
+                    }
                     startupRetryBudget.disconnected()
                     activeAirPlaySession = null
                     sessionActiveAtMillis = 0L
                     clusterSurface?.let { sink?.clearSurface(SCREEN_TYPE_ALT, it) }
                     clearIphoneCornerMask()
                     CarPlayBackgroundSession.active = false
+                    CarPlayBackgroundSession.disconnected = true
                     callPopupSessionReady = false
                     updateCallPopupGuard()
+                    activeScreenStreamTypes.clear()
+                    ClusterActivityOutput.setStreamActive(false)
+                    setConnectionStage(R.string.widget_not_connected)
                     if (menuOpen) {
                         recoveryPendingAfterMenu = true
                         return@runOnUiThread
                     }
-                    activeScreenStreamTypes.clear()
-                    ClusterActivityOutput.setStreamActive(false)
-                    setConnectionStage(R.string.carplay_session_ended_reconnecting)
                     appendLog("AirPlay session ended; reconnecting from scratch")
                     reconnectAfterLoss("AirPlay session ended")
                 }
             }
 
             override fun onTransportError(message: String) {
+                if (activeAirPlaySession != null) stopApDisconnectMonitor()
                 runOnUiThread {
                     if (controllerGeneration != restartGeneration || startupRetryStopped) return@runOnUiThread
+                    if (activeAirPlaySession != null && com.shilapi.xcertplay.pioneer.PioneerUsbPolicy.matchesDevice()) {
+                        returnToDesktopAfterDisconnect("CarPlay transport error: $message")
+                        return@runOnUiThread
+                    }
                     callPopupSessionReady = false
                     updateCallPopupGuard()
                     startupRetryBudget.disconnected()
@@ -6414,10 +6472,29 @@ open class CarPlayHostActivity : ComponentActivity() {
             }
         }
 
+    private fun enableAutoStartAfterFirstWirelessSession() {
+        if (!wirelessEnabled || !DiPlayPreferences.autoConnectWireless(this)) return
+        val preferences = getSharedPreferences("diplay", MODE_PRIVATE)
+        DiPlayPreferences.phoneAddress(this)?.let { address ->
+            preferences.edit().putString("last_successful_wireless_phone", address)
+                .putString("last_successful_wireless_phone_name", DiPlayPreferences.phoneName(this)).apply()
+        }
+        if (preferences.getBoolean("auto_start_after_first_wireless_session", false)) return
+        if (!preferences.edit()
+                .putBoolean("auto_connect", true)
+                .putBoolean("auto_start_after_first_wireless_session", true)
+                .commit()) return
+        autoStartOnBoot = true
+        AirPlayPersistence.saveAutoStartOnBoot(this, true)
+        appendLog("Automatic startup connection enabled after first wireless CarPlay session")
+    }
+
     private fun createStatusReporter(
         controllerGeneration: Int,
     ): (CarPlayStatus) -> Unit = report@{ status ->
         if (controllerGeneration != restartGeneration) return@report
+        if (status is CarPlayStatus.ControlEnded && activeAirPlaySession != null &&
+            com.shilapi.xcertplay.pioneer.PioneerUsbPolicy.matchesDevice()) return@report
         if (status is CarPlayStatus.RunningControl || status is CarPlayStatus.RunningWireless) {
             controlRunningCount++
             lossSinceControlRunning = false
@@ -7658,6 +7735,31 @@ open class CarPlayHostActivity : ComponentActivity() {
         }
     }
 
+    private fun returnToDesktopAfterDisconnect(reason: String) {
+        if (shuttingDown.get() || !CarPlayBackgroundSession.isOwner(this)) return
+        appendLog("Disconnected; returning to desktop: $reason")
+        startupRetryStopped = true
+        activeAirPlaySession = null
+        CarPlayBackgroundSession.active = false
+        CarPlayBackgroundSession.disconnected = true
+        com.shilapi.xcertplay.glance.CarPlayGlance.setConnected(false)
+        activeScreenStreamTypes.clear()
+        ClusterActivityOutput.setStreamActive(false)
+        shutdown(terminateProcess = false, reason = reason)
+        startActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        runCatching {
+            val activityManager = getSystemService(android.content.Context.ACTIVITY_SERVICE) as android.app.ActivityManager
+            activityManager.appTasks.forEach { task ->
+                val info = task.taskInfo ?: return@forEach
+                if (info.id != taskId && info.baseIntent.component?.packageName == packageName) {
+                    task.finishAndRemoveTask()
+                }
+            }
+        }.onFailure { appendLog("DiPlay task cleanup failed: ${it.message}") }
+        finishAndRemoveTask()
+    }
+
     private fun disconnectSession() {
         if (shuttingDown.get()) return
         if (!CarPlayBackgroundSession.hasSession()) return
@@ -8308,9 +8410,9 @@ open class CarPlayHostActivity : ComponentActivity() {
     }
 
     /** [englishMessage] is [message] in English, which [friendlyStage] reads for its keywords. */
-    private fun setConnectionStage(message: String, englishMessage: String = message) {
+    private fun setConnectionStage(message: String, englishMessage: String = message, terminalFailure: Boolean = false) {
         latestStage = message
-        stageStatusView?.text = friendlyStage(message, englishMessage)
+        stageStatusView?.text = if (terminalFailure) message else friendlyStage(message, englishMessage)
         updateDebugOverlays()
     }
 
@@ -8324,6 +8426,7 @@ open class CarPlayHostActivity : ComponentActivity() {
 
     // The keywords are English; matching the English text keeps the result the same in every UI language.
     private fun friendlyStage(message: String, englishMessage: String = message): String = when {
+        message == getString(R.string.widget_not_connected) -> message
         message == getString(R.string.vpn_authorization_unavailable) ||
             LocalAdb.Access.entries.any { message == getString(VpnPreConsent.stage(it)) } -> message
         // It says where to look itself; its word "permissions" would turn it into the generic permission line.
@@ -8359,6 +8462,7 @@ open class CarPlayHostActivity : ComponentActivity() {
         englishMessage.contains("Bluetooth", true) -> getString(R.string.connecting_to_your_iphone)
         englishMessage.contains("reconnect", true) || englishMessage.contains("ended", true) -> getString(R.string.reconnecting_to_your_iphone)
         englishMessage.contains("active", true) || englishMessage.contains("running", true) -> getString(R.string.opening_carplay)
+        CarPlayBackgroundSession.disconnected && !CarPlayBackgroundSession.active -> getString(R.string.widget_not_connected)
         else -> getString(R.string.getting_carplay_ready)
     }
 
@@ -8668,7 +8772,10 @@ internal object CarPlayBackgroundSession {
     fun clearHost(activity: CarPlayHostActivity) { if (hostActivity?.get() === activity) hostActivity = null }
     fun hasHost(): Boolean = hostActivity?.get()?.let { !it.isFinishing && !it.isDestroyed } == true
     fun hasProjection(): Boolean = hasHost() || hasSession()
+    fun canResumeFromLaunch(context: Context): Boolean =
+        if (AirPlayPersistence.loadWirelessEnabled(context)) hasSession() else hasProjection()
     @Volatile var active = false
+    @Volatile var disconnected = false
     @Volatile var callPopupReady = false
     /** The running session's hotspot: a host that adopts the session never saw its HotspotReady. */
     @Volatile var hotspotReady: CarPlayStatus.HotspotReady? = null

@@ -20,6 +20,11 @@ import com.shilapi.xcertplay.vehicle.adapters.pioneer.wireless.PioneerBootApFreq
 /** Starts DiPlay after boot and retries the Camry boot gate. */
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action == Intent.ACTION_MY_PACKAGE_REPLACED) {
+            PioneerCardStartupService.start(context)
+            return
+        }
+        if (intent.action == Intent.ACTION_BOOT_COMPLETED) PioneerCardStartupService.start(context)
         if (intent.action == UsbManager.ACTION_USB_DEVICE_ATTACHED) {
             if (!gateReady() && intent.hasExtra(UsbManager.EXTRA_DEVICE)) {
                 prepareBootAp(context, "usb_attached")
@@ -43,6 +48,9 @@ class BootReceiver : BroadcastReceiver() {
             PhoneAudioRoute.attach(context)
             CamryApplicationDefaults.applyOnce(context)
         }
+        if (first) {
+            Log.i(TAG, "BOOT_RECEIVED launchEnabled=$launchEnabled pioneerGate=${gateApplies(context)}")
+        }
         if (!launchEnabled) return
         if (bootLaunchDispatched) {
             if (first) StartupDiagnosticSnapshot.launchResult(context)
@@ -55,7 +63,7 @@ class BootReceiver : BroadcastReceiver() {
         val pioneer = gateApplies(context)
         if (fromUsb && !pioneer) return
         if (first && pioneer) prepareBootAp(context, "boot_broadcast")
-        val settle = fromUsb && !hasReceivedBootBroadcast(context)
+        val settle = pioneer && (first || (fromUsb && !hasReceivedBootBroadcast(context)))
         if (pioneer && !launchGateReady(settle, intent.getLongExtra(READY_AT, 0))) {
             scheduleGateCheck(context, intent.getLongExtra(DEADLINE, 0), fromUsb, settle)
             return
