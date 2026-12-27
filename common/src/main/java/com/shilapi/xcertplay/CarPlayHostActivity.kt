@@ -6282,7 +6282,8 @@ open class CarPlayHostActivity : ComponentActivity() {
                     }
                 }
                 apDisconnectReceiver = receiver
-                registerReceiver(receiver, android.content.IntentFilter("jp.pioneer.ceam.AP_STA_CONNECT_CHANGED"))
+                val filter = IntentFilter("jp.pioneer.ceam.AP_STA_CONNECT_CHANGED")
+                ContextCompat.registerReceiver(this@CarPlayHostActivity, receiver, filter, ContextCompat.RECEIVER_EXPORTED)
             }
 
             override fun onCornerMask(session: AirPlaySession, png: ByteArray, displayWidth: Int) {
