@@ -433,7 +433,7 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
         // Past the disclaimer gate now, which is the earliest the SDK may start collecting.
         com.shilapi.xcertplay.analytics.Analytics.startIfAllowed(this)
         // Back on the home page finishes this activity while the session runs on, so the icon lands here.
-        if (savedInstanceState == null && isDefaultEntry(intent) && CarPlayBackgroundSession.hasProjection()) {
+        if (savedInstanceState == null && isDefaultEntry(intent) && CarPlayBackgroundSession.canResumeFromLaunch(this)) {
             forwardingToProjection = true
             openProjection(); finish(); return
         }
@@ -514,9 +514,8 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
             page = "disclaimer"; render(); return
         }
         // Generic launches can be the OEM launcher, our delayed boot request, or an
-        // explicit component start without ACTION_MAIN. Keep an in-flight projection
-        // in front even before the wireless session has become active.
-        if (isDefaultEntry(intent) && CarPlayBackgroundSession.hasProjection()) {
+        // explicit component start without ACTION_MAIN.
+        if (isDefaultEntry(intent) && CarPlayBackgroundSession.canResumeFromLaunch(this)) {
             forwardingToProjection = true
             connectionSettingsReturnCategory = null
             com.shilapi.xcertplay.pioneer.PioneerDebugRuntime.log(this, "UI_ROUTE home redirect-to-host without-render action=${intent.action}")
@@ -1353,7 +1352,7 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
         card.addView(status)
         connectButton = homeButton(getString(R.string.connect_phone), true) {
             if (CarPlayBackgroundSession.hasSession()) openProjection()
-            else connect(true)
+            else connectAutomatically(true, "manual")
         }
         card.addView(connectButton, matchButton(height = if (compact) 54 else 68))
         val connectionHint = when (AirPlayPersistence.loadWirelessHotspotMode(this)) {
@@ -4303,7 +4302,7 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
         }
         section(content, getString(R.string.s_3_connect)) { card ->
             card.addView(label(getString(R.string.return_from_car_settings_to_diplay_then_connect_accept_the), 16, MUTED))
-            card.addView(button(getString(R.string.connect_phone), true) { connect(true) }, matchButton(12, 60))
+            card.addView(button(getString(R.string.connect_phone), true) { connectAutomatically(true, "manual") }, matchButton(12, 60))
         }
         section(content, getString(R.string.prefer_a_cable)) { card ->
             card.addView(label(getString(R.string.use_a_usb_data_cable_and_the_car_s_usb_data_port_unlock_yo), 16, MUTED))
@@ -6471,6 +6470,13 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
                 if (address == null) {
                     page = "home"
                     render()
+                    if (analyticsSource == "manual") toast(getString(R.string.connection_help_bluetooth_not_connected))
+                    return@runOnUiThread
+                }
+                if (connected == null) {
+                    page = "home"
+                    render()
+                    if (analyticsSource == "manual") toast(getString(R.string.connection_help_bluetooth_not_connected))
                     return@runOnUiThread
                 }
                 val name = connected?.name

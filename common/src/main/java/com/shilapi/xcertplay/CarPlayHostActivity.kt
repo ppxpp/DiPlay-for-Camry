@@ -7727,6 +7727,8 @@ internal object CarPlayBackgroundSession {
     fun clearHost(activity: CarPlayHostActivity) { if (hostActivity?.get() === activity) hostActivity = null }
     fun hasHost(): Boolean = hostActivity?.get()?.let { !it.isFinishing && !it.isDestroyed } == true
     fun hasProjection(): Boolean = hasHost() || hasSession()
+    fun canResumeFromLaunch(context: Context): Boolean =
+        if (AirPlayPersistence.loadWirelessEnabled(context)) hasSession() else hasProjection()
     @Volatile var active = false
     @Volatile var disconnected = false
     @Volatile var callPopupReady = false
