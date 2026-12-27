@@ -2,6 +2,7 @@ package com.shilapi.xcertplay.vehicle
 
 import android.content.Context
 import android.util.Log
+import com.shilapi.xcertplay.PioneerWheelKeys
 import com.shilapi.xcertplay.airplay.CarPlayMediaButton
 import com.shilapi.xcertplay.media.CarPlayNowPlaying
 import com.shilapi.xcertplay.orchestration.CarPlayController
@@ -19,6 +20,7 @@ internal object DiPlayVehicleIntegration {
     ) : java.io.Closeable {
         override fun close() {
             controller.vehicleSessionListener = null
+            PioneerWheelKeys.unbind(controller)
             runtime?.close()
             recovery?.close()
         }
@@ -31,6 +33,14 @@ internal object DiPlayVehicleIntegration {
         binding?.close()
         binding = null
         val recovery = com.shilapi.xcertplay.PioneerMediaSourceRecovery.create(context, next)
+        val pioneer = com.shilapi.xcertplay.pioneer.PioneerUsbPolicy.matchesDevice()
+        val report: (String) -> Unit = { message ->
+            Log.e("DiPlay-Vehicle", message)
+            com.shilapi.xcertplay.pioneer.PioneerDebugRuntime.log(context, message)
+        }
+        if (pioneer) PioneerWheelKeys.bind(next) { message ->
+            com.shilapi.xcertplay.pioneer.PioneerDebugRuntime.log(context, message)
+        }
         val extension = try {
             VehicleMediaRuntime.create(context, { command ->
                 val callActive = com.shilapi.xcertplay.CarPlayBackgroundSession.snapshot()
@@ -45,28 +55,22 @@ internal object DiPlayVehicleIntegration {
                     MediaCommand.NEXT -> CarPlayMediaButton.NEXT
                     MediaCommand.PREVIOUS -> CarPlayMediaButton.PREVIOUS
                 }, "vehicle_companion")
-            }, { message ->
-                Log.e("DiPlay-Vehicle", message)
-                com.shilapi.xcertplay.pioneer.PioneerDebugRuntime.log(context, message)
-            }, sendWheelCommand = { token, command ->
-                val index = when (command) {
-                    MediaCommand.NEXT -> CarPlayMediaButton.NEXT
-                    MediaCommand.PREVIOUS -> CarPlayMediaButton.PREVIOUS
-                    else -> null
-                }
-                index != null && next.sendMediaButton(index, "vehicle_key_manager", token)
-            })
+            }, report, onWheelKey = { token, event ->
+                PioneerWheelKeys.onKeyManagerEvent(token, event)
+            }, wheelActionCount = { PioneerWheelKeys.actionCount })
         } catch (error: Throwable) {
+            if (pioneer) PioneerWheelKeys.unbind(next)
             recovery?.close()
             throw error
         }
         binding = Binding(next, extension, recovery)
-        next.vehicleSessionListener = extension?.let { selected ->
+        next.vehicleSessionListener = if (extension != null || pioneer) {
             { token, active ->
-                selected.sessionChanged(token, active)
-                if (active) selected.nowPlaying(snapshot(next.nowPlayingSnapshot()))
+                extension?.sessionChanged(token, active)
+                if (pioneer) PioneerWheelKeys.sessionChanged(next, token, active)
+                if (active) extension?.nowPlaying(snapshot(next.nowPlayingSnapshot()))
             }
-        }
+        } else null
         next.activeSessionIdentity()?.let { next.vehicleSessionListener?.invoke(it, true) }
     }
 

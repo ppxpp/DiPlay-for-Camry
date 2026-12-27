@@ -103,4 +103,31 @@ class CamryMediaControlIntegrationTest {
         verify(phone, never()).sendMedia(CarPlayMediaButton.PREVIOUS)
         verify(replacement, never()).sendMedia(anyInt())
     }
+
+    @Test fun sessionScopedSiriAndCallActionsOnlyReachTheMatchingSession() {
+        assertTrue(controller.requestSiri(phone)); drain()
+        verify(phone).invokeSiri(); clearInvocations(phone)
+        assertTrue(controller.answerCall(phone)); drain()
+        verify(phone).sendTelephony(1); clearInvocations(phone)
+        assertTrue(controller.endCall(phone)); drain()
+        verify(phone).sendTelephony(3); clearInvocations(phone)
+        assertFalse(controller.requestSiri(Any()))
+        assertFalse(controller.answerCall(Any()))
+        assertFalse(controller.endCall(Any()))
+        drain()
+        verifyNoInteractions(phone)
+    }
+
+    @Test fun queuedSiriForPreviousSessionIsDropped() {
+        val entered = CountDownLatch(1)
+        val unblock = CountDownLatch(1)
+        queue.execute { entered.countDown(); unblock.await(3, TimeUnit.SECONDS) }
+        assertTrue(entered.await(3, TimeUnit.SECONDS))
+        assertTrue(controller.requestSiri(phone))
+        val replacement = mock(AirPlaySession::class.java)
+        controller.javaClass.getDeclaredField("activeSession").apply { isAccessible = true }.set(controller, replacement)
+        unblock.countDown(); drain()
+        verify(phone, never()).invokeSiri()
+        verify(replacement, never()).invokeSiri()
+    }
 }

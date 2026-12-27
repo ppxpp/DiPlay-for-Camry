@@ -1,31 +1,49 @@
 package com.shilapi.xcertplay.vehicle.adapters.pioneer
 
 import android.view.KeyEvent
-import com.shilapi.xcertplay.vehicle.api.MediaCommand
+import com.shilapi.xcertplay.airplay.CarPlayMediaButton
+import com.shilapi.xcertplay.vehicle.api.VehicleWheelAction
 
-/** One command per physical press; UP and repeat deliveries preserve the original consume result. */
-internal class PioneerSteeringKeyRouter(private val send: (MediaCommand) -> Boolean) {
+/**
+ * Pioneer steering-wheel keys mapped to CarPlay actions. One command per physical press; a press
+ * delivered by both the key_manager callback and the accessibility key filter is executed once.
+ */
+class PioneerSteeringKeyRouter(private val send: (VehicleWheelAction) -> Boolean) {
     private data class Press(val downTime: Long, val deviceId: Int, val accepted: Boolean)
+    private data class PhonePress(val downTime: Long, val deviceId: Int, var released: Boolean = false)
+
     private val presses = mutableMapOf<Int, Press>()
+    private var phonePress: PhonePress? = null
+    private val dispatched = LinkedHashMap<Long, Unit>()
     private var enabled = false
 
-    @Synchronized fun setEnabled(value: Boolean) { enabled = value; presses.clear() }
+    @Synchronized fun setEnabled(value: Boolean) {
+        enabled = value
+        presses.clear()
+        phonePress = null
+        dispatched.clear()
+    }
 
     @Synchronized fun onKey(event: KeyEvent, isCurrent: () -> Boolean = { true }): Boolean {
-        val command = when (event.keyCode) {
-            554 -> MediaCommand.NEXT
-            555 -> MediaCommand.PREVIOUS
-            else -> return false
-        }
         if (!enabled || !isCurrent()) return false
+        if (event.keyCode == PHONE_KEY) return onPhoneKey(event)
+        val action = actionForKey(event.keyCode) ?: return false
         val previous = presses[event.keyCode]
         val same = previous != null && previous.downTime == event.downTime && previous.deviceId == event.deviceId
         return when (event.action) {
             KeyEvent.ACTION_DOWN -> when {
                 same -> previous!!.accepted
                 event.repeatCount != 0 -> false
+                event.isCanceled -> {
+                    presses[event.keyCode] = Press(event.downTime, event.deviceId, false)
+                    false
+                }
+                !claim(event.downTime) -> {
+                    presses[event.keyCode] = Press(event.downTime, event.deviceId, true)
+                    true
+                }
                 else -> {
-                    val accepted = !event.isCanceled && runCatching { send(command) }.getOrDefault(false)
+                    val accepted = runCatching { send(action) }.getOrDefault(false)
                     presses[event.keyCode] = Press(event.downTime, event.deviceId, accepted)
                     accepted
                 }
@@ -35,6 +53,55 @@ internal class PioneerSteeringKeyRouter(private val send: (MediaCommand) -> Bool
                 previous!!.accepted
             } else false
             else -> false
+        }
+    }
+
+    private fun onPhoneKey(event: KeyEvent): Boolean {
+        val previous = phonePress
+        val same = previous != null && previous.downTime == event.downTime && previous.deviceId == event.deviceId
+        return when (event.action) {
+            KeyEvent.ACTION_DOWN -> {
+                if (!same) phonePress = PhonePress(event.downTime, event.deviceId)
+                true
+            }
+            KeyEvent.ACTION_UP -> if (!same) false else {
+                val press = previous!!
+                if (!press.released) {
+                    press.released = true
+                    val held = (event.eventTime - event.downTime).coerceAtLeast(0L)
+                    val action = if (held >= PHONE_HOLD_MILLIS) VehicleWheelAction.EndCall else VehicleWheelAction.AnswerCall
+                    runCatching { send(action) }
+                }
+                true
+            }
+            else -> false
+        }
+    }
+
+    /** Claim a physical press so two entries delivering it (possibly with different key codes) do not both act. */
+    private fun claim(downTime: Long): Boolean {
+        if (dispatched.containsKey(downTime)) return false
+        dispatched[downTime] = Unit
+        if (dispatched.size > DEDUPE_LIMIT) dispatched.remove(dispatched.keys.first())
+        return true
+    }
+
+    companion object {
+        private const val PHONE_KEY = 561
+        private const val PHONE_HOLD_MILLIS = 500L
+        private const val DEDUPE_LIMIT = 64
+
+        /** Whether [keyCode] is one of the Pioneer steering-wheel keys this router handles. */
+        fun isDirectKey(keyCode: Int): Boolean = keyCode == PHONE_KEY || actionForKey(keyCode) != null
+
+        private fun actionForKey(keyCode: Int): VehicleWheelAction? = when (keyCode) {
+            87, 554 -> VehicleWheelAction.Media(CarPlayMediaButton.NEXT)
+            88, 555 -> VehicleWheelAction.Media(CarPlayMediaButton.PREVIOUS)
+            85, 79, 567 -> VehicleWheelAction.Media(CarPlayMediaButton.PLAY_PAUSE)
+            126 -> VehicleWheelAction.Media(CarPlayMediaButton.PLAY)
+            127 -> VehicleWheelAction.Media(CarPlayMediaButton.PAUSE)
+            231, 570 -> VehicleWheelAction.Siri
+            else -> null
         }
     }
 }

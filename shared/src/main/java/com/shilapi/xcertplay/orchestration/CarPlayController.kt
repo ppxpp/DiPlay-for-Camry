@@ -972,12 +972,19 @@ class CarPlayController(
     }
 
     /** Opens Siri on the iPhone, as the car's voice button does in CarPlay. */
-    fun requestSiri(): Boolean {
+    fun requestSiri(): Boolean = requestSiri(null)
+
+    /** Opens Siri only while [expectedSession] is still the active session. */
+    fun requestSiri(expectedSession: Any?): Boolean {
         if (closed) return false
         val session = activeSession ?: return false
+        if (expectedSession != null && (session !== expectedSession || session.isClosed)) return false
         return try {
             if ((LocalConnectionExperiments.TOUCH_COALESCING || com.shilapi.xcertplay.pioneer.PioneerDebugRuntime.touchCoalescingComparisonEnabled)) pioneerTouchQueue.barrier()
-            touchExecutor.execute { session.invokeSiri() }
+            touchExecutor.execute {
+                if (expectedSession != null && (closed || activeSession !== expectedSession || session.isClosed)) return@execute
+                session.invokeSiri()
+            }
             true
         } catch (_: Exception) {
             false
@@ -985,17 +992,25 @@ class CarPlayController(
     }
 
     /** Answers the ringing call on the iPhone (telephony Hook Switch), as the wheel's call button does. */
-    fun answerCall(): Boolean = sendTelephony(TELEPHONY_HOOK_SWITCH)
+    fun answerCall(): Boolean = answerCall(null)
+
+    fun answerCall(expectedSession: Any?): Boolean = sendTelephony(TELEPHONY_HOOK_SWITCH, expectedSession)
 
     /** Ends the current call or declines the ringing one (telephony Drop). */
-    fun endCall(): Boolean = sendTelephony(TELEPHONY_DROP)
+    fun endCall(): Boolean = endCall(null)
 
-    private fun sendTelephony(index: Int): Boolean {
+    fun endCall(expectedSession: Any?): Boolean = sendTelephony(TELEPHONY_DROP, expectedSession)
+
+    private fun sendTelephony(index: Int, expectedSession: Any?): Boolean {
         if (closed) return false
         val session = activeSession ?: return false
+        if (expectedSession != null && (session !== expectedSession || session.isClosed)) return false
         return try {
             if ((LocalConnectionExperiments.TOUCH_COALESCING || com.shilapi.xcertplay.pioneer.PioneerDebugRuntime.touchCoalescingComparisonEnabled)) pioneerTouchQueue.barrier()
-            touchExecutor.execute { session.sendTelephony(index) }
+            touchExecutor.execute {
+                if (expectedSession != null && (closed || activeSession !== expectedSession || session.isClosed)) return@execute
+                session.sendTelephony(index)
+            }
             true
         } catch (_: Exception) {
             false

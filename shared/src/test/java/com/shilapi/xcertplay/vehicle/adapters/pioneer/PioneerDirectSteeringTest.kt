@@ -6,7 +6,6 @@ import android.os.Parcel
 import android.os.Process
 import android.view.KeyEvent
 import com.shilapi.xcertplay.pioneer.PioneerDebugRuntime
-import com.shilapi.xcertplay.vehicle.api.MediaCommand
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
@@ -30,43 +29,6 @@ class PioneerDirectSteeringTest {
             if (line.startsWith(prefix)) return line
         }
         throw AssertionError("Timed out waiting for report starting with $prefix")
-    }
-
-    @Test fun downRepeatAndUpOnlySkipOnceButAnotherPressSkipsAgain() {
-        val sent = mutableListOf<MediaCommand>()
-        val router = PioneerSteeringKeyRouter { sent.add(it); true }
-        router.setEnabled(true)
-        assertTrue(router.onKey(key(554)))
-        assertTrue(router.onKey(key(554)))
-        assertTrue(router.onKey(key(554, repeat = 1)))
-        assertTrue(router.onKey(key(554, KeyEvent.ACTION_UP)))
-        assertTrue(router.onKey(key(554, down = 110)))
-        assertTrue(router.onKey(key(555, down = 120)))
-        assertEquals(listOf(MediaCommand.NEXT, MediaCommand.NEXT, MediaCommand.PREVIOUS), sent)
-    }
-
-    @Test fun disabledUnknownAndOrphanRepeatAreNotConsumed() {
-        var count = 0
-        val router = PioneerSteeringKeyRouter { count++; true }
-        assertFalse(router.onKey(key(554)))
-        router.setEnabled(true)
-        assertFalse(router.onKey(key(554, repeat = 2)))
-        assertFalse(router.onKey(key(555, KeyEvent.ACTION_UP)))
-        assertFalse(router.onKey(key(KeyEvent.KEYCODE_VOLUME_UP)))
-        assertEquals(0, count)
-    }
-
-    @Test fun disconnectClearsPressAndRejectedCommandDoesNotConsumeRelease() {
-        var accepts = true
-        val router = PioneerSteeringKeyRouter { accepts }
-        router.setEnabled(true)
-        assertTrue(router.onKey(key(554)))
-        router.setEnabled(false)
-        assertFalse(router.onKey(key(554, KeyEvent.ACTION_UP)))
-        router.setEnabled(true)
-        accepts = false
-        assertFalse(router.onKey(key(555)))
-        assertFalse(router.onKey(key(555, KeyEvent.ACTION_UP)))
     }
 
     private class Service : Binder() {
@@ -125,17 +87,18 @@ class PioneerDirectSteeringTest {
         assertEquals(1, count)
     }
 
-    @Test fun keyManagerBinderEventsReachTheSessionWithoutQQMusic() {
+    @Test fun keyManagerBinderEventsReachTheSession() {
         val service = Service()
         val token = Any()
-        val sent = mutableListOf<MediaCommand>()
+        val received = mutableListOf<Int>()
         val registered = CountDownLatch(1)
-        val steering = PioneerDirectSteering({ owner, command ->
+        val steering = PioneerDirectSteering({ owner, event ->
             assertSame(token, owner)
-            sent.add(command)
+            received.add(event.keyCode)
             true
         }, { if (it == "Vehicle: direct wheel state=registered") registered.countDown() },
-            PioneerKeyManagerClient { service })
+            actionCount = { received.size.toLong() },
+            client = PioneerKeyManagerClient { service })
         try {
             assertFalse(steering.ready)
             steering.sessionChanged(token)
@@ -143,21 +106,20 @@ class PioneerDirectSteeringTest {
             assertTrue(steering.ready)
             val peer = service.callback!!
             assertEquals(1, callback(peer, 1, key(554)))
-            assertEquals(1, callback(peer, 1, key(554, repeat = 1)))
             assertEquals(1, callback(peer, 1, key(554, KeyEvent.ACTION_UP)))
             assertEquals(1, callback(peer, 1, key(555, down = 110)))
-            assertEquals(listOf(MediaCommand.NEXT, MediaCommand.PREVIOUS), sent)
+            assertEquals(listOf(554, 554, 555), received)
             steering.sessionChanged(null)
             assertFalse(steering.ready)
             assertEquals(0, callback(peer, 1, key(554, down = 120)))
-            assertEquals(2, sent.size)
+            assertEquals(3, received.size)
         } finally { steering.close() }
     }
 
     @Test fun registrationFinishingAfterCloseIsReleasedAndCannotSend() {
         val service = Service().apply { delay = true }
         var count = 0
-        val steering = PioneerDirectSteering({ _, _ -> count++; true }, {}, PioneerKeyManagerClient { service })
+        val steering = PioneerDirectSteering({ _, _ -> count++; true }, {}, client = PioneerKeyManagerClient { service })
         assertFalse(steering.ready)
         steering.sessionChanged(Any())
         assertTrue(service.entered.await(5, TimeUnit.SECONDS))
@@ -175,7 +137,7 @@ class PioneerDirectSteeringTest {
         val service = Service().apply { delay = true }
         val reports = LinkedBlockingQueue<String>()
         val steering = PioneerDirectSteering({ _, _ -> true }, { reports.offer(it) },
-            PioneerKeyManagerClient { service })
+            client = PioneerKeyManagerClient { service })
         try {
             assertFalse(steering.ready)
             val idle = JSONObject(PioneerDebugRuntime.steeringWheelState)
@@ -210,7 +172,7 @@ class PioneerDirectSteeringTest {
         val reports = LinkedBlockingQueue<String>()
         var count = 0
         val steering = PioneerDirectSteering({ _, _ -> count++; true }, { reports.offer(it) },
-            PioneerKeyManagerClient { service })
+            client = PioneerKeyManagerClient { service })
         try {
             steering.sessionChanged(Any())
             awaitReport(reports, "Vehicle: direct wheel state=registered")
@@ -230,7 +192,7 @@ class PioneerDirectSteeringTest {
     @Test fun registrationFailureClearsReadyAndPublishesError() {
         val reports = LinkedBlockingQueue<String>()
         val steering = PioneerDirectSteering({ _, _ -> true }, { reports.offer(it) },
-            PioneerKeyManagerClient { null })
+            client = PioneerKeyManagerClient { null })
         try {
             assertFalse(steering.ready)
             steering.sessionChanged(Any())

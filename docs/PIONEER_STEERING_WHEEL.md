@@ -1,26 +1,67 @@
-# 先锋方向盘切歌输入
+# 先锋方向盘按键输入
 
-适用：已识别并开启先锋适配（凯美瑞适配）的车机。CarPlay 会话连接后，DiPlay 直接注册先锋系统 `key_manager` 按键服务，不依赖配套爱趣听转发方向盘切歌；爱趣听 companion 的媒体控制转发在先锋路径下停用。
+适用：已识别并开启先锋适配（凯美瑞适配）的车机。CarPlay 会话连接后，DiPlay 注册先锋系统 `key_manager` 按键服务并接管方向盘的电话、Siri、播放控制和上下曲按键；`WheelKeyService`（如已启用无障碍服务）收到同样的键码时也进入同一个分发器，避免双触发。爱趣听 companion 的媒体控制转发在先锋路径下停用。
+
+## 按键映射
+
+| 功能 | 键码 | 触发条件 | CarPlay 动作 | 提示音档位 |
+|---|---|---|---|---|
+| 电话 | `561` | 仅 ACTION_UP；按住 `<500ms` / `≥500ms` | `answerCall()` / `endCall()` | 4 / 5 |
+| Siri | `231`、`570` | DOWN 且 `repeatCount == 0` | `requestSiri()` | 4 |
+| 下一曲 | `87`、`554` | DOWN 且 `repeatCount == 0` | NEXT（4） | 4 |
+| 上一曲 | `88`、`555` | DOWN 且 `repeatCount == 0` | PREVIOUS（5） | 5 |
+| 播放/暂停 | `85`、`79`、`567` | DOWN 且 `repeatCount == 0` | PLAY_PAUSE（3） | 4 |
+| 媒体动作 1 | `126` | DOWN 且 `repeatCount == 0` | PLAY（1） | 4 |
+| 媒体动作 2 | `127` | DOWN 且 `repeatCount == 0` | PAUSE（2） | 4 |
+
+- 电话键：DOWN 吞掉，不执行；只在 UP 时按 `eventTime - downTime` 计算按住时长，`<500ms` 走接听，`≥500ms` 走挂断。重复 DOWN 不重复触发。
+- 其它键：只有 DOWN 且 `repeatCount == 0` 才执行；repeat 和 UP 不重复发送。
+- 同一物理按下如果同时从 `key_manager` 和无障碍两个入口到达（相同 `downTime`），只执行一次。
+- 只有当前 CarPlay 会话有效时才处理；无会话或旧会话的事件不发送。
+- 如果 `WheelKeyService` 的摇杆/按键学习/自定义 Siri 或播放键重映射正在使用同一按键，优先保留 `WheelKeyService` 的原有行为。
+
+## 链路
 
 ```text
-方向盘 → key_manager → PioneerKeyManagerClient → PioneerSteeringKeyRouter
-  → CarPlayController（按会话校验） → iPhone
+key_manager 回调 ─┐
+                   ├→ PioneerWheelKeys → CarPlayController（按会话校验） → iPhone
+WheelKeyService ──┘
 ```
 
-协议按参考 APK 移植：注册事务 1、注册参数 5、注销事务 2；监听接口 `jp.pioneer.ceam.KeyManager.IKeyManagerListener`，回调 code 1 返回 `KeyEvent`，code 2 返回 1，code 3 返回 `Process.myPid()`。原车键码 554 为下一曲、555 为上一曲。首次按下发送，按设备 ID 和按下时间识别同一次按键；重复按下和松开不再发送。断开会话立即禁用路由并后台注销；迟到的注册和回调不得作用于新会话。注册失败或原车服务死亡会记录失败，需重新连接 CarPlay 重试。
+`PioneerDirectSteering` 负责按 CarPlay 会话注册/注销 `key_manager`（注册事务 1、注册参数 5、注销事务 2；监听接口 `jp.pioneer.ceam.KeyManager.IKeyManagerListener`），并把原始 `KeyEvent` 交给 `PioneerWheelKeys`。分发到 `CarPlayController` 的接口都带会话校验：
+
+- `sendMediaButton(index, "vehicle_key_manager", expectedSession)`
+- `requestSiri(expectedSession)`
+- `answerCall(expectedSession)` / `endCall(expectedSession)`
+
+## 提示音
+
+`PioneerBeepClient` 反射 `ServiceManager.checkService("VoicePlaybackService")`，使用 descriptor `voiceplaybackservice` 和 `transact(27)`：
+
+- `play(4)` → 类型 2（短按电话、Siri、播放/暂停、媒体动作 1/2、下一曲）
+- `play(5)` → 类型 1（长按电话挂断、上一曲）
+
+提示音在后台线程发送，服务不可用或事务失败只记录 warning，不影响按键动作本身。
 
 ## 与爱趣听 companion 的关系
 
 - 先锋路径下，爱趣听 companion Binder code 1/2 的 PLAY、PAUSE、NEXT、PREVIOUS 一律只确认收到，不再转发给手机，也不再回退到旧控制链路；旧转发代码仍保留在仓库中，但运行时不启用。
 - `key_manager` 不可用、注册失败或会话断开时不会回退到爱趣听中转；`steeringWheel.state=failed` 表示直连不可用，需重新连接 CarPlay 或排查原车按键服务。
 - 爱趣听 companion 的播放保护和歌曲/播放状态同步仍然保留。
-- 系统 MediaSession 的 PLAY/PAUSE/PLAY_PAUSE 仍通过 `CarPlayMediaButton` 的独立媒体回调处理，硬件 PLAY/PAUSE 的 toggle 映射保持不变。
-- 方向盘电话键、Siri、地图缩放、摇杆和其它按键仍由现有 `WheelKeyService` / `CarPlayCallKeys` 路径处理；本功能只接管 554/555。
+- 系统 MediaSession 的 PLAY/PAUSE/PLAY_PAUSE 仍通过 `CarPlayMediaButton` 的独立媒体回调处理；本页的显式 PLAY/PAUSE（126/127）只用于先锋按键路由。
+- 方向盘音量键仍由原车处理；本次没有合入“按声音通道路由音量”。
 
 ## 诊断
 
-`steeringWheel.policy=DIRECT_KEY_MANAGER`，`state` 为 idle/registering/registered/stopped/failed/closed，`commands` 为已接受的直连命令数，`error` 为失败原因。日志 `Vehicle: direct wheel command=NEXT/PREVIOUS accepted=true` 表示命令已交给控制器，不代表 iPhone 已实际切歌；`accepted=false` 或 `state=failed` 表示原车按键服务不可用或当前会话已失效，此时没有 companion 回退，需要重新连接 CarPlay 重试。
+`steeringWheel.policy=DIRECT_KEY_MANAGER`，`state` 为 idle/registering/registered/stopped/failed/closed，`commands` 为已接受的先锋按键动作数，`error` 为失败原因。日志 `Vehicle: direct wheel state=...` 表示 key_manager 注册状态；`accepted=false` 或 `state=failed` 表示原车按键服务不可用或当前会话已失效，此时没有 companion 回退，需要重新连接 CarPlay 重试。
 
 ## 验收
 
-停车时连接 CarPlay，分别短按上一曲和下一曲、快速连按两次、长按、退到后台、断开重连，以手机歌曲实际变化为准。同时验证未安装爱趣听时直连切歌仍正常，以及 `key_manager` 不可用/注册失败时不会回退到爱趣听且不会重复发送。注册成功或命令入队不等于物理按键已完成实车验收。
+后续统一实车验证时检查：
+
+- 电话：来电短按接听、长按拒接，通话中按键挂断；无通话时行为符合预期；确认接听/挂断方向是否与 `answerCall`/`endCall` 命名一致。
+- Siri：短按唤起 Siri，长按不重复。
+- 播放/暂停、媒体动作 1/2、上下曲：按下只触发一次，长按/松开不重复；不受 `WheelKeyService` / MediaSession 双触发影响。
+- 提示音：短按/长按档位正确；服务缺失时不影响按键。
+- 断开/重连：旧会话事件不作用于新会话；`key_manager` 注册失败时不回退爱趣听。
+- 与 `WheelKeyService` 的摇杆/缩放/按键学习共存。

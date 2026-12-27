@@ -3,6 +3,7 @@ package com.shilapi.xcertplay.vehicle.runtime
 import android.content.Context
 import android.os.Looper
 import android.os.SystemClock
+import android.view.KeyEvent
 import com.shilapi.xcertplay.vehicle.adapters.pioneer.CeamInstrumentMediaSink
 import com.shilapi.xcertplay.vehicle.adapters.wecarflow.QQMusicPlaybackGuardClient
 import com.shilapi.xcertplay.vehicle.api.LocalPlaybackGuardClient
@@ -20,7 +21,8 @@ class VehicleMediaRuntime private constructor(
     context: Context,
     private val sendCommand: (MediaCommand) -> Boolean,
     private val report: (String) -> Unit,
-    private val sendWheelCommand: (Any, MediaCommand) -> Boolean,
+    private val onWheelKey: (Any, KeyEvent) -> Boolean,
+    private val wheelActionCount: () -> Long,
 ) : Closeable {
     private val context = context.applicationContext
     private val generation = AtomicLong()
@@ -39,8 +41,9 @@ class VehicleMediaRuntime private constructor(
     @Volatile private var retriedGuard = false
     private val directSteering = if (com.shilapi.xcertplay.pioneer.PioneerUsbPolicy.matchesDevice())
         com.shilapi.xcertplay.vehicle.adapters.pioneer.PioneerDirectSteering(
-            send = { token, command -> !disposed && session === token && sendWheelCommand(token, command) },
+            onKey = { token, event -> !disposed && session === token && onWheelKey(token, event) },
             report = report,
+            actionCount = wheelActionCount,
         ) else null
 
     init {
@@ -231,8 +234,9 @@ class VehicleMediaRuntime private constructor(
             }
         }
         fun create(context: Context, sendCommand: (MediaCommand) -> Boolean, report: (String) -> Unit,
-                   sendWheelCommand: (Any, MediaCommand) -> Boolean = { _, command -> sendCommand(command) }): VehicleMediaRuntime? =
-            if (VehicleAudioRouting.available) VehicleMediaRuntime(context, sendCommand, report, sendWheelCommand) else null
+                   onWheelKey: (Any, KeyEvent) -> Boolean = { _, _ -> false },
+                   wheelActionCount: () -> Long = { 0L }): VehicleMediaRuntime? =
+            if (VehicleAudioRouting.available) VehicleMediaRuntime(context, sendCommand, report, onWheelKey, wheelActionCount) else null
     }
 }
 
