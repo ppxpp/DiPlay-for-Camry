@@ -126,9 +126,10 @@ final class PioneerCardLogoHelper {
                     OsConstants.O_CREAT | OsConstants.O_TRUNC | OsConstants.O_WRONLY | OsConstants.O_NOFOLLOW, 0600)) {
                 Os.fchmod(stream.getFD(), 0600);
             }
-            runtime.attach(new ProcessBuilder(host.getPath(), String.valueOf(Process.myPid()),
+            java.lang.Process process = new ProcessBuilder(host.getPath(), String.valueOf(Process.myPid()),
                 injector.getPath(), "-p", String.valueOf(target), "-s", script.getPath(),
-                "-P", config.toString(), "-R", "qjs").redirectErrorStream(true).redirectOutput(output).start());
+                "-P", config.toString(), "-R", "qjs").redirectErrorStream(true).start();
+            runtime.attach(process, output);
             long began = SystemClock.elapsedRealtime();
             long until = began + (persistent ? 15000 : 23000);
             boolean applied = false;

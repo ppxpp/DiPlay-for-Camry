@@ -291,17 +291,25 @@ public final class PioneerHudFilterHelper {
         private boolean uncertain;
 
         void attach(java.lang.Process process) throws IOException {
+            attach(process, null);
+        }
+
+        void attach(java.lang.Process process, File capture) throws IOException {
             if (child != null || uncertain) throw new IOException("HUD_FILTER_RUNTIME_STILL_OWNED");
             child = process; // Record ownership before any stream/thread setup can fail.
+            FileOutputStream captured = null;
+            if (capture != null) captured = new FileOutputStream(capture, true);
+            final FileOutputStream sink = captured;
             drain = new Thread(() -> {
-                try (InputStream in = process.getInputStream()) {
+                try (InputStream in = process.getInputStream(); FileOutputStream out = sink) {
                     byte[] bytes = new byte[1024]; int count, logged = 0;
                     while ((count = in.read(bytes)) >= 0) {
+                        if (out != null) out.write(bytes, 0, count);
                         if (logged < 4096) android.util.Log.w("DiPlay-HudFilter", new String(bytes, 0, Math.min(count, 4096 - logged), "UTF-8"));
                         logged = Math.min(4096, logged + count);
                     }
                 } catch (IOException ignored) { }
-            }, "hud-filter-runtime-output");
+            }, sink == null ? "hud-filter-runtime-output" : "card-logo-runtime-output");
             drain.setDaemon(true); drain.start();
             process.getOutputStream().close();
         }
