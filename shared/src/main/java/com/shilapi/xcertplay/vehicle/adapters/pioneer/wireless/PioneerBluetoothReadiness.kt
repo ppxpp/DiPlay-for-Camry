@@ -4,6 +4,7 @@ import android.os.SystemClock
 import com.shilapi.xcertplay.network.WirelessStartupException
 import com.shilapi.xcertplay.network.WirelessStartupFailure
 import java.io.InterruptedIOException
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Single readiness definition for the vehicle Bluetooth link.
@@ -16,13 +17,31 @@ import java.io.InterruptedIOException
  */
 internal object PioneerBluetoothReadiness {
     private const val SETTLE_TIMEOUT_MILLIS = 20_000L
-    private const val POLL_MILLIS = 250L
-    private const val PROFILE_STABLE_MILLIS = 1_500L
-    private const val PREFER_BOTH_MILLIS = 3_000L
+    private const val POLL_MILLIS = 100L
+    private const val PROFILE_STABLE_MILLIS = 1_000L
+    private const val PROFILE_STABLE_BOTH_MILLIS = 500L
+    private const val PREFER_BOTH_MILLIS = 1_500L
+    private const val PROOF_REUSE_MILLIS = 30 * 60 * 1000L
+    private const val PROOF_REUSE_STABLE_MILLIS = 300L
+    private const val PROOF_REACCEPT_WINDOW_MILLIS = 3_000L
 
     enum class ProfileKind { HFP_ONLY, A2DP_ONLY, BOTH }
 
     data class ReadyDevice(val device: PairedDevice, val profiles: Int, val kind: ProfileKind)
+
+    /**
+     * A recent successful readiness observation for one phone. Reconnecting the same
+     * phone shortly afterwards can reuse it instead of waiting out the full stability
+     * window again; the profile mask is still re-checked on every poll.
+     */
+    private data class Proof(
+        val address: String,
+        val profiles: Int,
+        val atMillis: Long,
+        val lastAcceptedAtMillis: Long = atMillis,
+    )
+
+    private val proof = AtomicReference<Proof?>(null)
 
     /** True only when the Binder snapshot and the vendor SDK agree. */
     fun isReady(adapter: PioneerAdapter, device: PairedDevice): Boolean =
@@ -53,7 +72,8 @@ internal object PioneerBluetoothReadiness {
         log: (String) -> Unit,
         timeoutMillis: Long = SETTLE_TIMEOUT_MILLIS,
     ): ReadyDevice {
-        val deadline = SystemClock.elapsedRealtime() + timeoutMillis
+        val startedAt = SystemClock.elapsedRealtime()
+        val deadline = startedAt + timeoutMillis
         val binder = PioneerBinder(log)
         var announced = false
         var firstQualifiedAt = 0L
@@ -77,21 +97,47 @@ internal object PioneerBluetoothReadiness {
                 stableMask = -1
                 stableSince = 0L
             } else {
+                val cached = proof.get()
+                if (cached != null &&
+                    cached.address.equals(address, ignoreCase = true) &&
+                    (cached.profiles and 0x03) == (profiles and 0x03) &&
+                    now - cached.atMillis in 0L until PROOF_REUSE_MILLIS
+                ) {
+                    if (profiles != stableMask) {
+                        stableMask = profiles
+                        stableSince = now
+                    }
+                    val sinceAccepted = now - cached.lastAcceptedAtMillis
+                    val recentAccept = sinceAccepted in 0L until PROOF_REACCEPT_WINDOW_MILLIS
+                    if (!recentAccept || now - stableSince >= PROOF_REUSE_STABLE_MILLIS) {
+                        proof.set(cached.copy(lastAcceptedAtMillis = now))
+                        val kind = profileKind(profiles)
+                        log("WIRELESS_SEGMENT name=bt_readiness durMs=${now - startedAt} result=proof-reused " +
+                            "profiles=$profiles proofAgeMs=${now - cached.atMillis}")
+                        return ReadyDevice(device!!, profiles, kind)
+                    }
+                }
                 if (firstQualifiedAt == 0L) firstQualifiedAt = now
                 if (profiles != stableMask) {
+                    log("Vehicle Bluetooth profile observed=$profiles; waiting for stability")
                     stableMask = profiles
                     stableSince = now
-                    log("Vehicle Bluetooth profile observed=$profiles; waiting for stability")
                 }
-                val stable = now - stableSince >= PROFILE_STABLE_MILLIS
-                if (stable && (profiles == 3 || now - firstQualifiedAt >= PREFER_BOTH_MILLIS)) {
-                    val kind = when (profiles and 0x03) {
-                        1 -> ProfileKind.HFP_ONLY
-                        2 -> ProfileKind.A2DP_ONLY
-                        else -> ProfileKind.BOTH
+                val both = (profiles and 0x03) == BOTH_PROFILES
+                val stableMs = if (both) PROFILE_STABLE_BOTH_MILLIS else PROFILE_STABLE_MILLIS
+                if (now - stableSince >= stableMs) {
+                    // When the phone is not configured for HFP there is nothing more to
+                    // wait for; otherwise prefer the normal HFP+A2DP state for a while.
+                    val configuredLacksHfp = !both && runCatching {
+                        binder.output(81, checkNotNull(device).handle)
+                    }.getOrNull()?.let { it and 0x01 == 0 } == true
+                    if (both || configuredLacksHfp || now - firstQualifiedAt >= PREFER_BOTH_MILLIS) {
+                        val kind = profileKind(profiles)
+                        proof.set(Proof(address, profiles, now))
+                        log("Vehicle Bluetooth profile ready=${kind.name} profiles=$profiles stableMs=${now - stableSince}")
+                        log("WIRELESS_SEGMENT name=bt_readiness durMs=${now - startedAt} result=proven profiles=$profiles")
+                        return ReadyDevice(device!!, profiles, kind)
                     }
-                    log("Vehicle Bluetooth profile ready=${kind.name} profiles=$profiles stableMs=${now - stableSince}")
-                    return ReadyDevice(device!!, profiles, kind)
                 }
             }
             if (now >= deadline) throw failure()
@@ -101,6 +147,14 @@ internal object PioneerBluetoothReadiness {
             }
             Thread.sleep(POLL_MILLIS)
         }
+    }
+
+    private const val BOTH_PROFILES = 3
+
+    private fun profileKind(profiles: Int): ProfileKind = when (profiles and 0x03) {
+        1 -> ProfileKind.HFP_ONLY
+        2 -> ProfileKind.A2DP_ONLY
+        else -> ProfileKind.BOTH
     }
 
     /** Retained for callers/tests that already hold a raw vendor state. */

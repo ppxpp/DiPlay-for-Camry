@@ -16,12 +16,54 @@ object PioneerHotspotRetention {
     private const val RETENTION_KEY = "camry_hotspot_retention_seconds"
     private val worker=Executors.newSingleThreadScheduledExecutor { job -> Thread(job,"pioneer-hotspot-retention").apply { isDaemon=true } }
     @Volatile private var app: Application?=null
+    @Volatile private var retentionSuppressed=false
+    @Volatile private var apModeReady=false
+    @Volatile private var switchPrewarmThread: Thread?=null
     private val slot=HotspotRetentionSlot<OwnedPioneerHotspot>(SystemClock::elapsedRealtime,
         { delay, task -> worker.schedule({
             runCatching { task() }.onFailure { android.util.Log.e("PioneerHotspot","Delayed AP cleanup failed",it) }
             stopIdleService()
         },delay,TimeUnit.MILLISECONDS);Unit }, { it.closeRetained() })
     internal fun initialize(context: Context) { app=context.applicationContext as? Application }
+
+    internal fun apModeReady(): Boolean = apModeReady
+    fun suppressRetentionForWired() { retentionSuppressed=true;apModeReady=true }
+    fun allowRetention() { retentionSuppressed=false }
+
+    /**
+     * Wired CarPlay just ended: start preparing the vehicle AP in the background so the
+     * following wireless switch does not pay the full AP bring-up cost again.
+     */
+    @Synchronized fun prewarmForSwitch(context: Context) {
+        initialize(context)
+        val running=switchPrewarmThread
+        if (!slot.hasIdle() && (running==null || !running.isAlive)) {
+            allowRetention()
+            val appContext=context.applicationContext
+            val thread=Thread({
+                val hotspot=PioneerVehicleHotspot(appContext,{ retentionSuppressed },{ android.util.Log.i("PioneerHotspot",it) })
+                try {
+                    val startedAt=SystemClock.elapsedRealtime()
+                    hotspot.start(90_000L)
+                    hotspot.close()
+                    android.util.Log.i("PioneerHotspot","Switch AP prewarm ready durMs=${SystemClock.elapsedRealtime()-startedAt}")
+                } catch (failure: Throwable) {
+                    runCatching { hotspot.close() }
+                    android.util.Log.i("PioneerHotspot","Switch AP prewarm unavailable: ${failure.javaClass.simpleName}:${failure.message}")
+                } finally {
+                    synchronized(this) { if (switchPrewarmThread===Thread.currentThread()) switchPrewarmThread=null }
+                }
+            },"pioneer-hotspot-switch-prewarm").apply { isDaemon=true }
+            switchPrewarmThread=thread
+            thread.start()
+        }
+    }
+
+    fun awaitSwitchPrewarm(timeoutMillis: Long) {
+        val thread=switchPrewarmThread ?: return
+        if (thread===Thread.currentThread() || !thread.isAlive) return
+        thread.join(timeoutMillis.coerceIn(1L,120_000L))
+    }
     @Synchronized internal fun take(): OwnedPioneerHotspot? = try {
         slot.take()?.also {
             try { it.markRetainedKeep(false) }

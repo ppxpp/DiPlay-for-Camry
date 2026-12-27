@@ -66,7 +66,7 @@ internal class OwnedPioneerHotspot(private val context: Context, @Volatile priva
     fun resume(timeoutMillis: Long): WirelessHotspotInfo = synchronized(operation) {
         startupDeadline=SystemClock.elapsedRealtime()+timeoutMillis.coerceIn(1,180000)
         try {
-            validateReady()
+            validateReadyLight()
             commands.run(if(state?.optBoolean("localOnly")==true) HotspotProbeAction.RESUME_LOCAL_ONLY else HotspotProbeAction.FIREWALL)
             validateReady()
             checkNotNull(info)
@@ -154,9 +154,16 @@ internal class OwnedPioneerHotspot(private val context: Context, @Volatile priva
                 .put("creationStarted",false).put("ssid",config.SSID).put("bootBandManaged",bootBandManaged)
                 .put("wifiWasEnabled",wifi.wifiState in listOf(WifiManager.WIFI_STATE_ENABLED,WifiManager.WIFI_STATE_ENABLING)).put("index",0).put("mac","")
             save()
+            var apModeHandled=false
             val early = if (initial == 11) {
-                if (wifi.wifiState != WifiManager.WIFI_STATE_DISABLED) enterApMode()
-                earlyStart()
+                if (wifi.wifiState != WifiManager.WIFI_STATE_DISABLED) {
+                    segment("enter_ap_mode") { enterApMode() }
+                    apModeHandled=true
+                } else if (PioneerHotspotRetention.apModeReady()) {
+                    log("Vehicle AP radio already in AP mode; skipped STA/policy transition")
+                    apModeHandled=true
+                }
+                segment("early_ap") { earlyStart() }.also { if (it) apModeHandled=true }
             } else false
             if (early) {
                 // earlyStart() only runs after observing AP_STATE_DISABLED and returns
@@ -167,10 +174,12 @@ internal class OwnedPioneerHotspot(private val context: Context, @Volatile priva
             if(initial==11 && !early) {
                 var recoveries=0
                 while(true) {
-                    awaitWifiReady(if(recoveries==0)1_500 else 3_000)
+                    segment("wifi_ready") { awaitWifiReady(if(recoveries==0)800 else 3_000) }
                     onPreparation("")
                     try {
-                        commands.run(if(localOnly) HotspotProbeAction.PREPARE_LOCAL_ONLY else HotspotProbeAction.PREPARE)
+                        segment("prepare") {
+                            commands.run(if(localOnly) HotspotProbeAction.PREPARE_LOCAL_ONLY else HotspotProbeAction.PREPARE)
+                        }
                         state!!.put("creationStarted",true)
                         break
                     } catch(failure: Throwable) {
@@ -191,22 +200,32 @@ internal class OwnedPioneerHotspot(private val context: Context, @Volatile priva
             }
             commands.cancelPrewarm() // A borrowed AP never authorizes the prepared request.
             checkCurrent()
-            if (early) awaitEarlyInterface()
-            val radio=radio()
+            if (early) segment("early_interface") { awaitEarlyInterface() }
+            // The radio audit is an independent process; overlap it with the root
+            // resume/firewall commands instead of paying both costs back to back.
+            val radioRef=java.util.concurrent.atomic.AtomicReference<Radio>()
+            val radioError=java.util.concurrent.atomic.AtomicReference<Throwable?>()
+            val radioThread=Thread({
+                try { radioRef.set(segment("radio_audit") { radio() }) }
+                catch (failure: Throwable) { radioError.set(failure) }
+            },"pioneer-radio-audit").apply { isDaemon=true; start() }
+            if ((early || initial == 13) && state!!.optBoolean("localOnly"))
+                segment("resume_local_only") { commands.run(HotspotProbeAction.RESUME_LOCAL_ONLY) }
+            else if (early || initial == 13) segment("firewall") { commands.run(HotspotProbeAction.FIREWALL) }
+            radioThread.join(10_000)
+            radioError.get()?.let { throw it }
+            val radio=checkNotNull(radioRef.get()) { "Vehicle radio audit did not finish" }
             check(radio.frequency in 5000..5924 && radio.type==3) { "Vehicle 5GHz AP radio is not ready" }
             val iface=checkNotNull(NetworkInterface.getByName("bcm1"))
             val mac=checkNotNull(iface.hardwareAddress).joinToString(":") { "%02X".format(it.toInt() and 255) }
             state!!.put("index",iface.index).put("mac",mac);save()
-            if ((early || initial == 13) && state!!.optBoolean("localOnly"))
-                commands.run(HotspotProbeAction.RESUME_LOCAL_ONLY)
-            else if (early || initial == 13) commands.run(HotspotProbeAction.FIREWALL)
             checkCurrent()
             val current=apConfiguration()
             check(current.SSID==config.SSID && current.preSharedKey==config.preSharedKey) { "Vehicle hotspot configuration changed" }
             val address=Collections.list(iface.inetAddresses).filterIsInstance<Inet4Address>().singleOrNull {
                 !it.isLoopbackAddress && !it.isLinkLocalAddress
             } ?: error("Vehicle AP IPv4 address unavailable")
-            persistOemMode(2, "hotspot-ready")
+            if (apModeHandled) segment("persist_policy") { persistOemMode(2, "hotspot-ready") }
             WirelessHotspotInfo(config.SSID,config.preSharedKey,Iap2WirelessSecurity.WPA_WPA2,
                 (radio.frequency-5000)/5,radio.frequency,mac,"bcm1",address,"5 GHz",
                 WirelessHotspotBackend.PIONEER_VEHICLE, listOf(address),iface.hardwareAddress).also {
@@ -223,6 +242,18 @@ internal class OwnedPioneerHotspot(private val context: Context, @Volatile priva
             commands.cancelPrewarm()
             try { cleanup() } catch(cleanup: Throwable) { failure.addSuppressed(cleanup) }
             runCatching { releaseLock() }.onFailure { failure.addSuppressed(it) };throw failure
+        }
+    }
+
+    private fun <T> segment(name: String, block: () -> T): T {
+        val startedAt=SystemClock.elapsedRealtime()
+        try {
+            val result=block()
+            log("WIRELESS_SEGMENT name=hotspot_$name durMs=${SystemClock.elapsedRealtime()-startedAt} result=ready")
+            return result
+        } catch (failure: Throwable) {
+            log("WIRELESS_SEGMENT name=hotspot_$name durMs=${SystemClock.elapsedRealtime()-startedAt} result=failed")
+            throw failure
         }
     }
 
@@ -408,7 +439,12 @@ internal class OwnedPioneerHotspot(private val context: Context, @Volatile priva
             Thread.sleep(minOf(150,(deadline-SystemClock.elapsedRealtime()).coerceAtLeast(1)))
         }
     }
-    override fun validateReady() {
+    override fun validateReady() = validateReadyInternal(full = true)
+
+    /** Light check: skips the radio/frequency probe used by the full readiness validation. */
+    override fun validateReadyLight() = validateReadyInternal(full = false)
+
+    private fun validateReadyInternal(full: Boolean) {
         val t0=SystemClock.elapsedRealtime()
         checkCurrent()
         val t1=SystemClock.elapsedRealtime()
@@ -423,28 +459,34 @@ internal class OwnedPioneerHotspot(private val context: Context, @Volatile priva
         val current=apConfiguration()
         check(current.SSID==configuration!!.SSID && current.preSharedKey==configuration!!.preSharedKey) { "Vehicle AP credentials changed" }
         val t4=SystemClock.elapsedRealtime()
-        val radio=radio()
-        check(radio.index==iface.index && radio.type==3 && radio.frequency==expected.frequencyMHz) { "Vehicle AP radio changed" }
+        if (full) {
+            val radio=radio()
+            check(radio.index==iface.index && radio.type==3 &&
+                (expected.frequencyMHz==null || radio.frequency==expected.frequencyMHz)) { "Vehicle AP radio changed" }
+        }
         val t5=SystemClock.elapsedRealtime()
         log("hotspot validate parts current=${t1-t0} ap=${t2-t1} iface=${t3-t2} config=${t4-t3} radio=${t5-t4}")
     }
     override fun connectionDiagnosticSnapshot()="vehicle_ap=${if(info!=null) "prepared" else "pending"} localOnly=${state?.optBoolean("localOnly")==true} phoneCellular=UNVERIFIED"
-    fun closeRetained() = closeWithMode(returnToSta = true)
+    fun closeRetained() = closeWithMode(returnToSta = true, keepApMode = false)
 
-    fun closeAndRestoreSta() = closeWithMode(returnToSta = true)
+    /** Switches to wired CarPlay while keeping the vehicle AP powered for a fast wireless fallback. */
+    fun closeForWiredSwitch() = closeWithMode(returnToSta = false, keepApMode = true)
 
-    private fun closeWithMode(returnToSta: Boolean) {
+    fun closeAndRestoreSta() = closeWithMode(returnToSta = true, keepApMode = false)
+
+    private fun closeWithMode(returnToSta: Boolean, keepApMode: Boolean = false) {
         closed = true
         commands.cancelPrewarm()
         synchronized(operation) {
-            try { cleanup(returnToSta = returnToSta) } finally { releaseLock() }
+            try { cleanup(returnToSta = returnToSta, keepApMode = keepApMode) } finally { releaseLock() }
         }
     }
 
-    override fun close() = closeWithMode(returnToSta = false)
-    private fun cleanup(returnToSta: Boolean = false) {
+    override fun close() = closeWithMode(returnToSta = false, keepApMode = false)
+    private fun cleanup(returnToSta: Boolean = false, keepApMode: Boolean = false) {
         val saved=state ?: return
-        try { release(saved,commands,returnToSta) } catch(failure: Throwable) {
+        try { release(saved,commands,returnToSta,keepApMode) } catch(failure: Throwable) {
             runCatching { File(context.filesDir,"pioneer-wireless-cleanup-error.txt").writeText(
                 "${System.currentTimeMillis()} ${failure.javaClass.simpleName}: ${failure.message}") }
             throw failure
@@ -453,7 +495,7 @@ internal class OwnedPioneerHotspot(private val context: Context, @Volatile priva
         runCatching { File(context.filesDir,"pioneer-wireless-cleanup-error.txt").delete() }
         state=null;info=null
     }
-    private fun release(saved: JSONObject, runner: RootCommand, returnToSta: Boolean = false) {
+    private fun release(saved: JSONObject, runner: RootCommand, returnToSta: Boolean = false, keepApMode: Boolean = false) {
         if(saved.getString("boot")==boot()) {
             reconcilePendingTransitions(saved)
             check(!saved.optBoolean("staRestorePending") && !saved.optBoolean("modeTransitionPending")) {
@@ -471,6 +513,7 @@ internal class OwnedPioneerHotspot(private val context: Context, @Volatile priva
             } else runner.run(HotspotProbeAction.RELEASE,true)
             // STOP_OWNED confirms AP-off and removes all lease rules under the root lock.
             if (saved.getBoolean("created")) {
+                if (keepApMode) return
                 if (returnToSta || (saved.optBoolean("modeChanged") && saved.optBoolean("wifiWasEnabled"))) {
                     // Persist before either mutation. A lost acknowledgement is never replayed.
                     saved.put("staRestorePending", true)
