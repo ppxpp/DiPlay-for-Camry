@@ -126,7 +126,8 @@ class VehicleMediaRuntime private constructor(
                     }
                 }
             }
-        }, suppressControl = { directSteering?.ready == true })
+        // On the Pioneer path the companion never relays media controls; the legacy code stays for reference.
+        }, suppressControl = { directSteering != null })
 
     private fun refreshPublished(revision: Long) {
         worker.execute {
