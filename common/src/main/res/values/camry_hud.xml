@@ -31,4 +31,10 @@
     <string name="settings_camry_meter_patch_title">0152 instrument enhancement (experimental)</string>
     <string name="settings_camry_meter_patch_description">In-memory root patch for verified 0152 firmware: shows CarPlay as the title and the album on the third line. Reapplies after MeterServer restarts.</string>
     <string name="settings_camry_meter_patch_hint">Off by default. Unsupported firmware is left unchanged and the failure is written to the diagnostic log.</string>
+    <string name="settings_camry_meter_icon_title">Instrument source icon</string>
+    <string name="settings_camry_meter_icon_hint">Applies when 0152 instrument enhancement is enabled; the selection is saved either way.</string>
+    <string name="settings_camry_meter_icon_none">No icon</string>
+    <string name="settings_camry_meter_icon_iqt">IQT default</string>
+    <string name="settings_camry_meter_icon_ipod">iPod icon</string>
+    <string name="settings_camry_meter_icon_music">Music note</string>
 </resources>

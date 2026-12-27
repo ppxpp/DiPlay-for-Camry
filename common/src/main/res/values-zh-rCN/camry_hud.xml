@@ -31,4 +31,10 @@
     <string name="settings_camry_meter_patch_title">0152 仪表增强（实验性）</string>
     <string name="settings_camry_meter_patch_description">仅对白名单 0152 固件生效：通过 root 内存补丁让标题行显示 CarPlay、第三行显示专辑名。重启仪表服务后自动恢复。</string>
     <string name="settings_camry_meter_patch_hint">默认关闭。固件不匹配时不会修改仪表，只在诊断日志记录失败。</string>
+    <string name="settings_camry_meter_icon_title">仪表音源图标</string>
+    <string name="settings_camry_meter_icon_hint">需开启 0152 仪表增强后生效；关闭时也会保存选择。</string>
+    <string name="settings_camry_meter_icon_none">无符号</string>
+    <string name="settings_camry_meter_icon_iqt">爱趣听默认</string>
+    <string name="settings_camry_meter_icon_ipod">iPod 图标</string>
+    <string name="settings_camry_meter_icon_music">音乐符</string>
 </resources>
