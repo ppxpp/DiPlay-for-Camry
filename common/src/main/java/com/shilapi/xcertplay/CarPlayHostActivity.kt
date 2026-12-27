@@ -800,6 +800,54 @@ open class CarPlayHostActivity : ComponentActivity() {
             mainHandler.post(retry)
         }
     }
+
+    @Volatile private var manualDisconnectAt = -1L
+    private var sessionActiveAtMillis = 0L
+    private var usbDetachSwitchPending = false
+    private var usbDetachMenuRetries = 0
+    /**
+     * A USB iPhone unplugged from a live wired session: after a short debounce (unless the driver
+     * just pressed Disconnect), land on the wireless-ready home and let DiPlay reconnect wireless.
+     */
+    private val usbDetachReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action != UsbManager.ACTION_USB_DEVICE_DETACHED) return
+            val device = androidx.core.content.IntentCompat.getParcelableExtra(
+                intent, UsbManager.EXTRA_DEVICE, UsbDevice::class.java) ?: return
+            if (device.vendorId != APPLE_USB_VENDOR_ID || wirelessEnabled || controller == null || shuttingDown.get()) return
+            if (activeAirPlaySession == null && sessionActiveAtMillis == 0L) return
+            if (manualDisconnectAt >= 0 && SystemClock.elapsedRealtime() - manualDisconnectAt < 60_000) return
+            if (!(DiPlayPreferences.autoConnect(this@CarPlayHostActivity) ||
+                    DiPlayPreferences.connectOnPhoneBluetooth(this@CarPlayHostActivity))) return
+            if (usbDetachSwitchPending) return
+            usbDetachSwitchPending = true
+            appendLog("USB iPhone detached from live wired session; landing on wireless-ready home in 800ms")
+            lateinit var detachCheck: Runnable
+            detachCheck = Runnable {
+                usbDetachSwitchPending = false
+                if (isDestroyed || isFinishing) return@Runnable
+                if (menuOpen && usbDetachMenuRetries < 150) {
+                    usbDetachMenuRetries++
+                    usbDetachSwitchPending = true
+                    mainHandler.postDelayed(detachCheck, 2_000L)
+                    return@Runnable
+                }
+                usbDetachMenuRetries = 0
+                if (wirelessEnabled || controller == null || shuttingDown.get() || menuOpen) return@Runnable
+                val usb = getSystemService(UsbManager::class.java)
+                if (usb?.deviceList?.values?.any { it.vendorId == APPLE_USB_VENDOR_ID } == true) {
+                    appendLog("USB iPhone re-attached during debounce; staying wired")
+                    return@Runnable
+                }
+                AirPlayPersistence.saveWirelessEnabled(this@CarPlayHostActivity, true)
+                wirelessEnabled = true
+                wirelessPermissionsReady = hasRequiredWirelessPermissions()
+                showDiPlayHome()
+                CarPlayBackgroundSession.stop()
+            }
+            mainHandler.postDelayed(detachCheck, 800L)
+        }
+    }
     // How often the current controller reached its control loop, and whether a loss came after the
     // last time. A retry scheduled before the count went up leaves the attempt alone only while it is
     // still running when the retry fires (#873).
@@ -1096,10 +1144,13 @@ open class CarPlayHostActivity : ComponentActivity() {
             return
         }
         val bluetoothState = IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED)
+        val usbDetach = IntentFilter(UsbManager.ACTION_USB_DEVICE_DETACHED)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             registerReceiver(bluetoothOnReceiver, bluetoothState, Context.RECEIVER_NOT_EXPORTED)
+            registerReceiver(usbDetachReceiver, usbDetach, Context.RECEIVER_NOT_EXPORTED)
         } else {
             registerReceiver(bluetoothOnReceiver, bluetoothState)
+            registerReceiver(usbDetachReceiver, usbDetach)
         }
         com.shilapi.xcertplay.analytics.Analytics.startIfAllowed(applicationContext)
         val startupNs = System.nanoTime()
@@ -2393,6 +2444,7 @@ open class CarPlayHostActivity : ComponentActivity() {
         }
         CarPlayScreen.destroyed(this)
         runCatching { unregisterReceiver(bluetoothOnReceiver) }
+        runCatching { unregisterReceiver(usbDetachReceiver) }
         vpnRootGeneration++
         vpnRootFailureDialog?.dismiss()
         vpnRootFailureDialog = null
@@ -6203,6 +6255,7 @@ open class CarPlayHostActivity : ComponentActivity() {
                         installIphoneCornerMask(session, pending.second.first, pending.second.second)
                     } else clearIphoneCornerMask()
                     CarPlayBackgroundSession.active = true
+                    sessionActiveAtMillis = SystemClock.elapsedRealtime()
                     if (wirelessEnabled) {
                         DiPlayPreferences.phoneAddress(this@CarPlayHostActivity)?.let { address ->
                             DiPlayPreferences.saveLastConnectedPhone(
@@ -7593,6 +7646,7 @@ open class CarPlayHostActivity : ComponentActivity() {
     private fun disconnectSession() {
         if (shuttingDown.get()) return
         if (!CarPlayBackgroundSession.hasSession()) return
+        manualDisconnectAt = SystemClock.elapsedRealtime()
         appendLog("Disconnect requested from settings")
         // Return to DiPlay before the projection task tears down, like the home screen's Disconnect.
         showDiPlayHome()
@@ -8465,6 +8519,7 @@ open class CarPlayHostActivity : ComponentActivity() {
     }
 
     private companion object {
+        private const val APPLE_USB_VENDOR_ID = 0x5AC
         const val CLUSTER_SMALL_WINDOW_ON = 1
         const val CLUSTER_SMALL_WINDOW_AUTO = 2
         const val SIDE_PANEL_REFRESH_MILLIS = 5_000L
