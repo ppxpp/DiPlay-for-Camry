@@ -9,6 +9,7 @@ import com.shilapi.xcertplay.pioneer.PioneerDebugRuntime
 class DiPlayLauncherActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        com.shilapi.xcertplay.hud.ToyotaMeterSong.init(this)
         val resumeProjection = Disclaimer.acceptedForCurrentVersion(this) &&
             DiPlayActivity.isDefaultEntry(intent) && CarPlayBackgroundSession.hasProjection()
         val target = if (resumeProjection) CarPlayHostActivity::class.java else DiPlayActivity::class.java

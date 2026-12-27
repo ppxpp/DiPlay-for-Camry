@@ -8,8 +8,15 @@ internal class CeamInstrumentMediaSink(private val report: (String) -> Unit) : I
     private var failed = false
     private var lastText: List<String>? = null
 
-    override fun publish(snapshot: NowPlayingSnapshot): Boolean {
+    override fun publish(snapshot: NowPlayingSnapshot): Boolean = synchronized(lock) { publishLocked(snapshot) }
+
+    private fun publishLocked(snapshot: NowPlayingSnapshot): Boolean {
         if (failed) return false
+        if (snapshot.title.isEmpty()) latestSnapshot = null
+        else {
+            latestSink = this
+            latestSnapshot = snapshot
+        }
         val text = listOf(snapshot.title, snapshot.artist, snapshot.album)
         if (text == lastText) return true
         return try {
@@ -32,8 +39,27 @@ internal class CeamInstrumentMediaSink(private val report: (String) -> Unit) : I
         }
     }
 
-    override fun close() {
-        if (lastText != null) publish(NowPlayingSnapshot())
+    override fun close() = synchronized(lock) {
+        if (lastText != null) publishLocked(NowPlayingSnapshot())
+        if (latestSink === this) {
+            latestSink = null
+            latestSnapshot = null
+        }
         lastText = null
+    }
+
+    companion object {
+        private val lock = Any()
+        private var latestSink: CeamInstrumentMediaSink? = null
+        private var latestSnapshot: NowPlayingSnapshot? = null
+
+        /** Re-publish the retained song so the meter redraws after the native channel clears. */
+        fun forceRepublish() = synchronized(lock) {
+            val sink = latestSink ?: return@synchronized
+            val snapshot = latestSnapshot ?: return@synchronized
+            if (snapshot.title.isEmpty()) return@synchronized
+            sink.lastText = null
+            sink.publishLocked(snapshot)
+        }
     }
 }

@@ -538,7 +538,10 @@ class CarPlayController(
         com.shilapi.xcertplay.pioneer.PioneerConnectionTasks.update("media", "RUNNING")
         connectionProgress?.step(ConnectionStep.VIDEO)
         if (!current()) return
-        if (replacement) vehicleSessionListener?.invoke(session, true)
+        if (replacement) {
+            com.shilapi.xcertplay.hud.ToyotaMeterSong.onCarPlayHidden()
+            vehicleSessionListener?.invoke(session, true)
+        }
         if (!current()) return
         val btPrefs = appContext.getSharedPreferences("xcertplay_airplay", android.content.Context.MODE_PRIVATE)
         if (!current()) return
@@ -612,6 +615,7 @@ class CarPlayController(
                 }
             }
             if (endedCurrent) {
+                com.shilapi.xcertplay.hud.ToyotaMeterSong.onCarPlayHidden()
                 vehicleSessionListener?.invoke(session, false)
                 finishRouteGuidance()
                 synchronized(albumReplayLock) { initialArtworkReplay = null }
@@ -626,6 +630,7 @@ class CarPlayController(
                     playbackStatus.clearAll()?.let { it to wasPlaying }
                 }?.let { (cleared, wasPlaying) ->
                     nowPlayingListener?.invoke(cleared)
+                    com.shilapi.xcertplay.hud.ToyotaMeterSong.onNowPlaying(cleared)
                     if (wasPlaying) playbackListener?.invoke(false)
                 }
             }
@@ -640,6 +645,7 @@ class CarPlayController(
             if (type == 110) {
                 connectionProgress?.transportTasks()
                 connectionProgress?.firstFrame()
+                com.shilapi.xcertplay.hud.ToyotaMeterSong.onCarPlayShown()
                 recordRenderedConnectionReady()
             }
             uiListener?.onScreenFrameOutput(session, type)
@@ -1349,6 +1355,7 @@ class CarPlayController(
             playbackStatus.acceptUpdate(frame)?.let { it to (it.playing != previousPlaying) }
         }?.let { (update, playingChanged) ->
             nowPlayingListener?.invoke(update)
+            com.shilapi.xcertplay.hud.ToyotaMeterSong.onNowPlaying(update)
             if (playingChanged) {
                 val recent = lastMediaCommand?.takeIf { it.session === activeSession }
                 audioControlLog("phonePlaying=${update.playing} previousPlaying=${!update.playing} " +

@@ -1188,6 +1188,7 @@ open class CarPlayHostActivity : ComponentActivity() {
         getSystemService(android.hardware.display.DisplayManager::class.java)
             ?.registerDisplayListener(clusterDisplayListener, mainHandler)
         initializeSessionLog()
+        com.shilapi.xcertplay.hud.ToyotaMeterSong.init(applicationContext)
         lastConfiguration = Configuration(resources.configuration)
         darkMode = savedInstanceState?.getBoolean("carplay_night_active")
             ?: nightModeOrNull(resources.configuration.uiMode) ?: false
@@ -2508,6 +2509,7 @@ open class CarPlayHostActivity : ComponentActivity() {
             }
         }
         phoneAudioDiagnostics = null
+        com.shilapi.xcertplay.hud.MeterSongDiag.sink = null
         sessionLog?.append("Activity destroyed")
         sessionLog?.close()
         sessionLog = null
@@ -3707,6 +3709,13 @@ open class CarPlayHostActivity : ComponentActivity() {
 
         content = pageFor("camry")
         content.addView(com.shilapi.xcertplay.settings.CamryHudSettingsSection.create(this, overlayPalette, overlay = true))
+        content.addView(
+            com.shilapi.xcertplay.settings.CamryMeterSettingsSection.create(this, overlayPalette, overlay = true),
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = dp(24) },
+        )
 
         if (advancedAudioChannelMappingSupported) {
             content = pageFor("advanced")
@@ -8367,6 +8376,10 @@ open class CarPlayHostActivity : ComponentActivity() {
             )
         }
         sessionLog = activeLog
+        val songDiag: (String) -> Unit = { message ->
+            com.shilapi.xcertplay.AsyncDiagnosticLog.append(activeLog, message)
+        }
+        com.shilapi.xcertplay.hud.MeterSongDiag.sink = songDiag
         // Telecom's phone audio lines belong next to the call's microphone lines in the report (#1214).
         val phoneAudio: (String) -> Unit = { message ->
             activeLog.append(formattedLogLine(message, System.currentTimeMillis()))
