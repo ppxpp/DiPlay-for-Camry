@@ -5710,6 +5710,7 @@ class CarPlayHostActivity : ComponentActivity() {
                     } else clearIphoneCornerMask()
                     CarPlayBackgroundSession.active = true
                     CarPlayBackgroundSession.disconnected = false
+                    enableAutoStartAfterFirstWirelessSession()
                     showConnectionHelp(null)
                     callPopupSessionReady = true
                     updateCallPopupGuard()
@@ -5850,6 +5851,23 @@ class CarPlayHostActivity : ComponentActivity() {
                 }
             }
         }
+
+    private fun enableAutoStartAfterFirstWirelessSession() {
+        if (!wirelessEnabled || !DiPlayPreferences.autoConnectWireless(this)) return
+        val preferences = getSharedPreferences("diplay", MODE_PRIVATE)
+        DiPlayPreferences.phoneAddress(this)?.let { address ->
+            preferences.edit().putString("last_successful_wireless_phone", address)
+                .putString("last_successful_wireless_phone_name", DiPlayPreferences.phoneName(this)).apply()
+        }
+        if (preferences.getBoolean("auto_start_after_first_wireless_session", false)) return
+        if (!preferences.edit()
+                .putBoolean("auto_connect", true)
+                .putBoolean("auto_start_after_first_wireless_session", true)
+                .commit()) return
+        autoStartOnBoot = true
+        AirPlayPersistence.saveAutoStartOnBoot(this, true)
+        appendLog("Automatic startup connection enabled after first wireless CarPlay session")
+    }
 
     private fun createStatusReporter(
         controllerGeneration: Int,
@@ -6520,7 +6538,7 @@ class CarPlayHostActivity : ComponentActivity() {
                 setConnectionStage("${getString(R.string.hotspot_network_not_ready)}\n" +
                     getString(R.string.wireless_startup_retries_exhausted))
             } else if (!startupFailure.retryable) {
-                setConnectionStage(reason, englishReason)
+                setConnectionStage(reason, englishReason, terminalFailure = true)
             } else {
                 setConnectionStage("$reason\n${getString(R.string.wireless_startup_retries_exhausted)}",
                     "$englishReason\n${englishResources.getString(R.string.wireless_startup_retries_exhausted)}")
@@ -7427,9 +7445,9 @@ class CarPlayHostActivity : ComponentActivity() {
     }
 
     /** [englishMessage] is [message] in English, which [friendlyStage] reads for its keywords. */
-    private fun setConnectionStage(message: String, englishMessage: String = message) {
+    private fun setConnectionStage(message: String, englishMessage: String = message, terminalFailure: Boolean = false) {
         latestStage = message
-        stageStatusView?.text = friendlyStage(message, englishMessage)
+        stageStatusView?.text = if (terminalFailure) message else friendlyStage(message, englishMessage)
         updateDebugOverlays()
     }
 

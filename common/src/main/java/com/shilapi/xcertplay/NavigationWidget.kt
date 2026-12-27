@@ -31,12 +31,17 @@ class NavigationWidget : AppWidgetProvider() {
 /** Follows [CarPlayGlance] and redraws every placed widget, at most once a second. */
 internal object NavigationWidgetUpdater {
     private const val MIN_INTERVAL_MILLIS = 1_000L
+    private const val PIONEER_RESEND_INTERVAL_MILLIS = 10_000L
+    private const val PIONEER_STARTUP_RESEND_INTERVAL_MILLIS = 2_000L
+    private const val PIONEER_STARTUP_WINDOW_MILLIS = 8_000L
 
     private val worker = Handler(HandlerThread("diplay-widget").apply { start() }.looper)
     @Volatile private var context: Context? = null
     private var lastRender = 0L // worker thread
     private var pending = false // worker thread
     private var lastPioneerMessage: String? = null
+    private var lastPioneerSentAt = 0L
+    private var pioneerStartupUntil = 0L
     private val render = Runnable {
         pending = false
         lastRender = SystemClock.elapsedRealtime()
@@ -47,9 +52,9 @@ internal object NavigationWidgetUpdater {
             runCatching {
                 val meters = glance.remainingMeters?.takeIf { it >= 0 }
                 val detail = when {
-                    !glance.connected -> ""
+                    !glance.connected -> "目的地：暂无导航"
                     meters != null -> "距目的地 " + distance(app, meters)
-                    glance.maneuverType == null -> "暂无导航"
+                    glance.maneuverType == null -> "目的地：暂无导航"
                     else -> "剩余距离待更新"
                 }
                 val messages = org.json.JSONArray()
@@ -58,11 +63,15 @@ internal object NavigationWidgetUpdater {
                         .put("data", org.json.JSONObject().put("icon", "00").put("text", text)))
                 }
                 val message = messages.toString()
-                if (message != lastPioneerMessage) {
+                val resendInterval = if (lastRender <= pioneerStartupUntil)
+                    PIONEER_STARTUP_RESEND_INTERVAL_MILLIS else PIONEER_RESEND_INTERVAL_MILLIS
+                if (message != lastPioneerMessage ||
+                    lastRender - lastPioneerSentAt >= resendInterval) {
                     app.sendBroadcast(Intent("com.gtmc.app.fengyunyx.widget.send.message")
                         .setComponent(ComponentName("jp.pioneer.ceam.thirdpartyservice", "com.gtmc.app.fengyunyx.widget.WidgetReceiver"))
                         .putExtra("message", message))
                     lastPioneerMessage = message
+                    lastPioneerSentAt = lastRender
                 }
             }
             schedule()
@@ -80,7 +89,15 @@ internal object NavigationWidgetUpdater {
         if (context != null) return
         context = appContext.applicationContext
         CarPlayGlance.listener = { worker.post(::schedule) }
-        worker.post(::schedule)
+        refreshPioneerCard()
+    }
+
+    fun refreshPioneerCard() {
+        worker.post {
+            lastPioneerMessage = null
+            pioneerStartupUntil = SystemClock.elapsedRealtime() + PIONEER_STARTUP_WINDOW_MILLIS
+            schedule()
+        }
     }
 
     private fun schedule() {

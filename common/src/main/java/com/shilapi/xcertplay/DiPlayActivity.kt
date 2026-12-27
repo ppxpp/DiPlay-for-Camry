@@ -494,7 +494,7 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
                 initialLaunch = false
                 startCarHotspotOnLaunch()
             }
-            handler.post { connect(true, "bluetooth_auto") }
+            handler.post { connectAutomatically(true, "bluetooth_auto") }
         }
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
@@ -525,10 +525,18 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
         }
         val requestedPage = intent.getStringExtra("page")
         val bluetoothWake = intent.getBooleanExtra(PhoneBluetoothReceiver.EXTRA_AUTO_CONNECT, false)
+        val bootAutoConnect = isDefaultEntry(intent) &&
+            intent.getStringExtra(com.shilapi.xcertplay.analytics.ConnectionAnalytics.SOURCE_EXTRA) == "boot_auto" &&
+            AirPlayPersistence.loadAutoStartOnBoot(this) && DiPlayPreferences.autoConnect(this) &&
+            !CarPlayBackgroundSession.hasSession()
         // A second generic launch has no navigation destination. Do not change the
         // current page (including connection settings) or schedule another attempt.
-        if (isDefaultEntry(intent) && !initialLaunch && !bluetoothWake) return
+        if (isDefaultEntry(intent) && !initialLaunch && !bluetoothWake && !bootAutoConnect) return
         setIntent(intent)
+        if (bootAutoConnect) {
+            initialLaunch = true
+            page = "home"
+        }
         connectionSettingsReturnCategory = null
         if (requestedPage != null) page = requestedPage
         if (requestedPage == "update") {
@@ -549,14 +557,14 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
                 initialLaunch = false
                 startCarHotspotOnLaunch()
             }
-            handler.post { connect(true, "bluetooth_auto") }
+            handler.post { connectAutomatically(true, "bluetooth_auto") }
         }
     }
     private fun consumeBluetoothAutoConnectIntent(intent: Intent): Boolean {
         val requested = intent.getBooleanExtra(PhoneBluetoothReceiver.EXTRA_AUTO_CONNECT, false)
         intent.removeExtra(PhoneBluetoothReceiver.EXTRA_AUTO_CONNECT)
         return requested && DiPlayPreferences.connectOnPhoneBluetooth(this) &&
-            DiPlayPreferences.phoneAddress(this) != null && setupError == null &&
+            (DiPlayPreferences.phoneAddress(this) != null || com.shilapi.xcertplay.pioneer.CamryAdaptation.enabled(this)) && setupError == null &&
             !CarPlayBackgroundSession.hasProjection()
     }
     private fun disclaimerStyle() = DisclaimerStyle(
@@ -917,7 +925,10 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
                 handler.post {
                     if (!isFinishing && !isDestroyed && intent === sourceIntent &&
                         !CarPlayBackgroundSession.hasProjection()) {
-                        connect(DiPlayPreferences.autoConnectWireless(this),
+                        connectAutomatically(
+                            if (sourceIntent.getStringExtra(com.shilapi.xcertplay.analytics.ConnectionAnalytics.SOURCE_EXTRA) == "boot_auto" &&
+                                com.shilapi.xcertplay.pioneer.CamryAdaptation.enabled(this)) true
+                            else DiPlayPreferences.autoConnectWireless(this),
                             if (sourceIntent.getStringExtra(com.shilapi.xcertplay.analytics.ConnectionAnalytics.SOURCE_EXTRA) == "boot_auto") "boot_auto" else "app_auto")
                     }
                 }
@@ -6429,6 +6440,46 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
         }
         parent.addView(control, matchButton(0, 60))
         parent.addView(space(12))
+    }
+
+    private var automaticPhoneLookupRunning = false
+
+    private fun connectAutomatically(wireless: Boolean, analyticsSource: String) {
+        if (!wireless || !com.shilapi.xcertplay.pioneer.CamryAdaptation.enabled(this)) {
+            if (!wireless || DiPlayPreferences.phoneAddress(this) != null) connect(wireless, analyticsSource)
+            return
+        }
+        if (automaticPhoneLookupRunning || CarPlayBackgroundSession.hasProjection() || setupError != null) return
+        automaticPhoneLookupRunning = true
+        val sourceIntent = intent
+        val lookupStartedAt = android.os.SystemClock.elapsedRealtime()
+        Thread({
+            val connected = runCatching {
+                com.shilapi.xcertplay.vehicle.adapters.pioneer.wireless.PioneerVehicleWireless.connectedIphone()
+            }.getOrNull()
+            runOnUiThread {
+                automaticPhoneLookupRunning = false
+                if (isFinishing || isDestroyed || intent !== sourceIntent || CarPlayBackgroundSession.hasProjection()) return@runOnUiThread
+                val preferences = getSharedPreferences("diplay", MODE_PRIVATE)
+                val previousAddress = preferences.getString("last_successful_wireless_phone", null)
+                    ?: DiPlayPreferences.phoneAddress(this)?.takeIf {
+                        preferences.getBoolean("auto_start_after_first_wireless_session", false)
+                    }
+                val address = connected?.address ?: previousAddress
+                android.util.Log.i("DiPlayAutoConnect",
+                    "source=$analyticsSource target=${if (connected != null) "connected_iphone" else if (previousAddress != null) "previous_success" else "none"} lookupMs=${android.os.SystemClock.elapsedRealtime() - lookupStartedAt}")
+                if (address == null) {
+                    page = "home"
+                    render()
+                    return@runOnUiThread
+                }
+                val name = connected?.name
+                    ?: preferences.getString("last_successful_wireless_phone_name", null)
+                    ?: DiPlayPreferences.phoneName(this)
+                DiPlayPreferences.savePhone(this, address, name)
+                connect(true, analyticsSource)
+            }
+        }, "DiPlay-auto-phone").start()
     }
 
     private fun connect(wireless: Boolean, analyticsSource: String = "manual") {

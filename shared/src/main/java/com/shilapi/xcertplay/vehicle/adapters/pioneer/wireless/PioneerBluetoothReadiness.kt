@@ -24,6 +24,8 @@ internal object PioneerBluetoothReadiness {
 
     data class ReadyDevice(val device: PairedDevice, val profiles: Int, val kind: ProfileKind)
 
+    internal fun phoneProfiles(profiles: Int): Int = profiles and 0x03
+
     /** True only when the Binder snapshot and the vendor SDK agree. */
     fun isReady(adapter: PioneerAdapter, device: PairedDevice): Boolean =
         PioneerBluetoothSnapshot().connectedAddress(device.address) != null &&
@@ -78,13 +80,14 @@ internal object PioneerBluetoothReadiness {
                 stableSince = 0L
             } else {
                 if (firstQualifiedAt == 0L) firstQualifiedAt = now
-                if (profiles != stableMask) {
-                    stableMask = profiles
+                val phoneMask = phoneProfiles(profiles)
+                if (phoneMask != stableMask) {
+                    stableMask = phoneMask
                     stableSince = now
                     log("Vehicle Bluetooth profile observed=$profiles; waiting for stability")
                 }
                 val stable = now - stableSince >= PROFILE_STABLE_MILLIS
-                if (stable && (profiles == 3 || now - firstQualifiedAt >= PREFER_BOTH_MILLIS)) {
+                if (stable && (phoneMask == 3 || now - firstQualifiedAt >= PREFER_BOTH_MILLIS)) {
                     val kind = when (profiles and 0x03) {
                         1 -> ProfileKind.HFP_ONLY
                         2 -> ProfileKind.A2DP_ONLY

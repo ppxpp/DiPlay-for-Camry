@@ -16,7 +16,9 @@ class PhoneBluetoothReceiver : BroadcastReceiver() {
         if (intent.action != BluetoothDevice.ACTION_ACL_CONNECTED ||
             !DiPlayPreferences.connectOnPhoneBluetooth(context) ||
             CarPlayBackgroundSession.hasProjection()) return
-        val selected = DiPlayPreferences.phoneAddress(context) ?: return
+        val selected = DiPlayPreferences.phoneAddress(context)
+        val pioneer = com.shilapi.xcertplay.pioneer.CamryAdaptation.enabled(context)
+        if (selected == null && !pioneer) return
         if (Build.VERSION.SDK_INT >= 31 &&
             context.checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) return
         val device = if (Build.VERSION.SDK_INT >= 33) {
@@ -26,7 +28,7 @@ class PhoneBluetoothReceiver : BroadcastReceiver() {
             intent.getParcelableExtra<BluetoothDevice>(BluetoothDevice.EXTRA_DEVICE)
         } ?: return
         val address = runCatching { device.address }.getOrNull() ?: return
-        if (!address.equals(selected, ignoreCase = true)) return
+        if (!pioneer && !address.equals(selected, ignoreCase = true)) return
 
         // The car can send several ACL events during one wake-up. Commit before launching so
         // another receiver instance cannot open a second connection from the same event burst.

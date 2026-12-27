@@ -895,7 +895,12 @@ class AirPlaySession(
         if (type == "modesChanged") {
             val resources = (params["resources"] as? List<*>)?.mapNotNull { asMap(it) }
                 ?.map { resource -> resource.filterKeys { it in setOf("resourceID", "entity", "owner", "borrower", "transferType") } }
-            debugLog("Audio lifecycle: modesChanged resources=$resources")
+            val appStates = (params["appStates"] as? List<*>)?.take(8)?.mapNotNull { asMap(it) }
+                ?.map { state -> state.filter { (key, value) ->
+                    key in setOf("appStateID", "speechMode", "state") &&
+                        (value is Number || value is Boolean)
+                } }
+            debugLog("Audio lifecycle: modesChanged resources=$resources appStates=$appStates")
         }
         val streamId = request.headers["x-apple-streamid"]?.toLongOrNull()
         val data = params["data"] as? ByteArray

@@ -9,6 +9,7 @@ import com.shilapi.xcertplay.transport.BlockingDuplexByteStream
 /** This backend never replaces a standard Bluetooth path unless explicitly selected. */
 object PioneerVehicleWireless {
     data class Phone(val name: String, val address: String)
+    fun connectedIphone(): Phone? = if (supported()) PioneerBluetoothSnapshot().connectedIphone() else null
     fun supported(): Boolean = com.shilapi.xcertplay.pioneer.CamryAdaptation.enabled()
     /** Passive diagnostic snapshot: no adapter initialization, native callbacks or recovery. */
     fun diagnosticSnapshot(target: String?): String {

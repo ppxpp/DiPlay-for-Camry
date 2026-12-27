@@ -52,6 +52,9 @@ class BootReceiver : BroadcastReceiver() {
         }
         val fromThirdParty = if (first) !launchEnabled && thirdPartyBootPending
             else intent.getBooleanExtra(FROM_THIRD_PARTY, false)
+        if (first) {
+            Log.i(TAG, "BOOT_RECEIVED launchEnabled=$launchEnabled pioneerGate=${gateApplies(context)}")
+        }
         if (!launchEnabled && !fromThirdParty) return
         if (bootLaunchDispatched) {
             if (first) StartupDiagnosticSnapshot.launchResult(context)
@@ -64,7 +67,8 @@ class BootReceiver : BroadcastReceiver() {
         val pioneer = gateApplies(context)
         if (fromUsb && !pioneer) return
         if (first && pioneer) prepareBootAp(context, "boot_broadcast")
-        val settle = (fromUsb || fromThirdParty) && !hasReceivedBootBroadcast(context)
+        val settle = pioneer && (first ||
+            ((fromUsb || fromThirdParty) && !hasReceivedBootBroadcast(context)))
         if (pioneer && !launchGateReady(settle, intent.getLongExtra(READY_AT, 0))) {
             scheduleGateCheck(context, fromThirdParty, intent.getLongExtra(DEADLINE, 0), fromUsb, settle)
             return

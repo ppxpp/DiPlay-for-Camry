@@ -27,14 +27,16 @@ class PioneerCardStartupService : Service() {
         }
         return try {
             NavigationWidgetUpdater.attach(applicationContext)
-            if (!Settings.canDrawOverlays(this) || !HomeScreenMonitor.hasAccess(this)) {
-                Log.w("DiPlay-CardLogo", "Overlay requires overlay and usage access")
-                stopSelf(startId)
-                return START_NOT_STICKY
+            if (!HomeScreenMonitor.hasAccess(this)) {
+                Log.w("DiPlay-CardLogo", "Desktop detection requires usage access")
+                return START_STICKY
             }
             if (monitor == null) {
                 monitor = HomeScreenMonitor(this, setOf("jp.pioneer.ceam.home")) { visible ->
-                    if (visible) showLogo() else hideLogo()
+                    if (visible) {
+                        NavigationWidgetUpdater.refreshPioneerCard()
+                        showLogo()
+                    } else hideLogo()
                 }.also { it.start() }
             }
             START_STICKY
