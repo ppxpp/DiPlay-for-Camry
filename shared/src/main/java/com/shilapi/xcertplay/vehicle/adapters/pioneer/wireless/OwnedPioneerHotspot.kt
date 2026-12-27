@@ -468,25 +468,22 @@ internal class OwnedPioneerHotspot(private val context: Context, @Volatile priva
         log("hotspot validate parts current=${t1-t0} ap=${t2-t1} iface=${t3-t2} config=${t4-t3} radio=${t5-t4}")
     }
     override fun connectionDiagnosticSnapshot()="vehicle_ap=${if(info!=null) "prepared" else "pending"} localOnly=${state?.optBoolean("localOnly")==true} phoneCellular=UNVERIFIED"
-    fun closeRetained() = closeWithMode(returnToSta = true, keepApMode = false)
+    fun closeRetained() = closeWithMode(returnToSta = true)
 
-    /** Switches to wired CarPlay while keeping the vehicle AP powered for a fast wireless fallback. */
-    fun closeForWiredSwitch() = closeWithMode(returnToSta = false, keepApMode = true)
+    fun closeAndRestoreSta() = closeWithMode(returnToSta = true)
 
-    fun closeAndRestoreSta() = closeWithMode(returnToSta = true, keepApMode = false)
-
-    private fun closeWithMode(returnToSta: Boolean, keepApMode: Boolean = false) {
+    private fun closeWithMode(returnToSta: Boolean) {
         closed = true
         commands.cancelPrewarm()
         synchronized(operation) {
-            try { cleanup(returnToSta = returnToSta, keepApMode = keepApMode) } finally { releaseLock() }
+            try { cleanup(returnToSta = returnToSta) } finally { releaseLock() }
         }
     }
 
-    override fun close() = closeWithMode(returnToSta = false, keepApMode = false)
-    private fun cleanup(returnToSta: Boolean = false, keepApMode: Boolean = false) {
+    override fun close() = closeWithMode(returnToSta = false)
+    private fun cleanup(returnToSta: Boolean = false) {
         val saved=state ?: return
-        try { release(saved,commands,returnToSta,keepApMode) } catch(failure: Throwable) {
+        try { release(saved,commands,returnToSta) } catch(failure: Throwable) {
             runCatching { File(context.filesDir,"pioneer-wireless-cleanup-error.txt").writeText(
                 "${System.currentTimeMillis()} ${failure.javaClass.simpleName}: ${failure.message}") }
             throw failure
@@ -495,7 +492,7 @@ internal class OwnedPioneerHotspot(private val context: Context, @Volatile priva
         runCatching { File(context.filesDir,"pioneer-wireless-cleanup-error.txt").delete() }
         state=null;info=null
     }
-    private fun release(saved: JSONObject, runner: RootCommand, returnToSta: Boolean = false, keepApMode: Boolean = false) {
+    private fun release(saved: JSONObject, runner: RootCommand, returnToSta: Boolean = false) {
         if(saved.getString("boot")==boot()) {
             reconcilePendingTransitions(saved)
             check(!saved.optBoolean("staRestorePending") && !saved.optBoolean("modeTransitionPending")) {
@@ -513,7 +510,6 @@ internal class OwnedPioneerHotspot(private val context: Context, @Volatile priva
             } else runner.run(HotspotProbeAction.RELEASE,true)
             // STOP_OWNED confirms AP-off and removes all lease rules under the root lock.
             if (saved.getBoolean("created")) {
-                if (keepApMode) return
                 if (returnToSta || (saved.optBoolean("modeChanged") && saved.optBoolean("wifiWasEnabled"))) {
                     // Persist before either mutation. A lost acknowledgement is never replayed.
                     saved.put("staRestorePending", true)

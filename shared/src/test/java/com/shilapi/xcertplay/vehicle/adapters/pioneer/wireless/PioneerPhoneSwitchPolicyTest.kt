@@ -1,7 +1,6 @@
 package com.shilapi.xcertplay.vehicle.adapters.pioneer.wireless
 
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -69,10 +68,8 @@ class PioneerPhoneSwitchPolicyTest {
         assertEquals(0, PioneerPhoneSwitchPolicy.requestedMask(0x80, null, 0x80))
     }
 
-    @Test fun rollbackRestoresThePreviousMaskAndDetectsOverlap() {
+    @Test fun rollbackRestoresThePreviousMask() {
         assertEquals(0x83, PioneerPhoneSwitchPolicy.rollbackMask(0x183))
-        assertFalse(PioneerPhoneSwitchPolicy.clearsPrevious(0x02, 0x01))
-        assertTrue(PioneerPhoneSwitchPolicy.clearsPrevious(0x03, 0x01))
     }
 
     @Test fun bootSyncPrefersAnAlreadyConnectedPhoneThenAnAlreadyPairedOne() {

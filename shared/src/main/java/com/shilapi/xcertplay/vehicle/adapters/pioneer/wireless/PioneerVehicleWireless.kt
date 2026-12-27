@@ -191,20 +191,29 @@ object PioneerVehicleWireless {
         var rolledBack=false
         if (accepted) {
             if (other==null || previousConfigured==null) {
-                runCatching { adapter.connectProfiles(target,targetConfigured and 0xFF) }
-                log("SWITCH_SEGMENT result=rollback-target-only requested=${targetConfigured and 0xFF}")
+                // A cancelled switch must not race the next generation's boot-sync IPCs.
+                if (cancelled()) {
+                    log("SWITCH_SEGMENT rollback skipped reason=cancelled")
+                } else {
+                    runCatching { adapter.connectProfiles(target,targetConfigured and 0xFF) }
+                    log("SWITCH_SEGMENT result=rollback-target-only requested=${targetConfigured and 0xFF}")
+                }
             } else {
-                if (requested.inv() and targetConfigured and 0x7F != 0) {
+                if (requested.inv() and targetConfigured and 0x7F != 0 && !cancelled()) {
                     runCatching { adapter.connectProfiles(target,targetConfigured and 0xFF) }
                 }
                 val rollback=PioneerPhoneSwitchPolicy.rollbackMask(previousConfigured)
-                log("SWITCH_SEGMENT result=rollback requested=$rollback")
-                rolledBack=try { adapter.connectProfiles(other,rollback) } catch (failure: Throwable) {
-                    log("SWITCH_SEGMENT rollback threw ${failure.javaClass.simpleName}: ${failure.message}")
-                    false
-                }
-                if (rolledBack && !cancelled()) {
-                    awaitPhoneConnected(snapshot,adapter,other.address,ROLLBACK_CONNECT_TIMEOUT_MILLIS,log,cancelled)
+                if (cancelled()) {
+                    log("SWITCH_SEGMENT rollback skipped reason=cancelled")
+                } else {
+                    log("SWITCH_SEGMENT result=rollback requested=$rollback")
+                    rolledBack=try { adapter.connectProfiles(other,rollback) } catch (failure: Throwable) {
+                        log("SWITCH_SEGMENT rollback threw ${failure.javaClass.simpleName}: ${failure.message}")
+                        false
+                    }
+                    if (rolledBack && !cancelled()) {
+                        awaitPhoneConnected(snapshot,adapter,other.address,ROLLBACK_CONNECT_TIMEOUT_MILLIS,log,cancelled)
+                    }
                 }
             }
         }

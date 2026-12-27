@@ -26,9 +26,10 @@ internal object PioneerWheelKeys {
     internal var beep: (Int) -> Unit = { PioneerBeepClient.play(it) }
 
     fun bind(next: CarPlayController, report: (String) -> Unit = {}) = synchronized(lock) {
+        this.report = report
         if (controller === next) return
         controller = next
-        this.report = report
+        actions.set(0)
         session = null
         router.setEnabled(false)
     }
@@ -38,6 +39,7 @@ internal object PioneerWheelKeys {
         controller = null
         report = {}
         session = null
+        actions.set(0)
         router.setEnabled(false)
     }
 

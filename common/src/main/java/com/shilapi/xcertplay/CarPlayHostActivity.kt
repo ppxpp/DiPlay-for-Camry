@@ -801,7 +801,6 @@ open class CarPlayHostActivity : ComponentActivity() {
         }
     }
 
-    @Volatile private var manualDisconnectAt = -1L
     private var sessionActiveAtMillis = 0L
     private var usbDetachSwitchPending = false
     private var usbDetachMenuRetries = 0
@@ -816,7 +815,7 @@ open class CarPlayHostActivity : ComponentActivity() {
                 intent, UsbManager.EXTRA_DEVICE, UsbDevice::class.java) ?: return
             if (device.vendorId != APPLE_USB_VENDOR_ID || wirelessEnabled || controller == null || shuttingDown.get()) return
             if (activeAirPlaySession == null && sessionActiveAtMillis == 0L) return
-            if (manualDisconnectAt >= 0 && SystemClock.elapsedRealtime() - manualDisconnectAt < 60_000) return
+            if (ManualDisconnectGate.within(60_000)) return
             if (!(DiPlayPreferences.autoConnect(this@CarPlayHostActivity) ||
                     DiPlayPreferences.connectOnPhoneBluetooth(this@CarPlayHostActivity))) return
             if (usbDetachSwitchPending) return
@@ -842,7 +841,7 @@ open class CarPlayHostActivity : ComponentActivity() {
                 AirPlayPersistence.saveWirelessEnabled(this@CarPlayHostActivity, true)
                 wirelessEnabled = true
                 wirelessPermissionsReady = hasRequiredWirelessPermissions()
-                showDiPlayHome()
+                showDiPlayHome(wirelessAutoConnect = true)
                 CarPlayBackgroundSession.stop()
             }
             mainHandler.postDelayed(detachCheck, 800L)
@@ -6333,6 +6332,7 @@ open class CarPlayHostActivity : ComponentActivity() {
                     if (controllerGeneration != restartGeneration || startupRetryStopped) return@runOnUiThread
                     startupRetryBudget.disconnected()
                     activeAirPlaySession = null
+                    sessionActiveAtMillis = 0L
                     clusterSurface?.let { sink?.clearSurface(SCREEN_TYPE_ALT, it) }
                     clearIphoneCornerMask()
                     CarPlayBackgroundSession.active = false
@@ -7412,10 +7412,14 @@ open class CarPlayHostActivity : ComponentActivity() {
         }
     }
 
-    private fun showDiPlayHome(page: String = "home") {
+    private fun showDiPlayHome(page: String = "home", wirelessAutoConnect: Boolean = false) {
         releaseCarPlayTouches()
-        OwnScreenStart.start(this, Intent(this, DiPlayActivity::class.java)
-            .putExtra("page", page).addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT), ::appendLog)
+        val home = Intent(this, DiPlayActivity::class.java)
+            .putExtra("page", page).addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+        if (wirelessAutoConnect) {
+            home.putExtra(PhoneBluetoothReceiver.EXTRA_USB_DETACH_WIRELESS, PhoneBluetoothReceiver.launchToken)
+        }
+        OwnScreenStart.start(this, home, ::appendLog)
     }
 
     /** Keep a timed-out sink visible to surface teardown until its codecs have actually been released. */
@@ -7657,7 +7661,7 @@ open class CarPlayHostActivity : ComponentActivity() {
     private fun disconnectSession() {
         if (shuttingDown.get()) return
         if (!CarPlayBackgroundSession.hasSession()) return
-        manualDisconnectAt = SystemClock.elapsedRealtime()
+        ManualDisconnectGate.mark()
         appendLog("Disconnect requested from settings")
         // Return to DiPlay before the projection task tears down, like the home screen's Disconnect.
         showDiPlayHome()

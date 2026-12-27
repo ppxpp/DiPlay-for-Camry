@@ -41,7 +41,7 @@ class PhoneBluetoothReceiver : BroadcastReceiver() {
         if (prefs.getString("launch_process", null) == deduplicationProcess &&
             prefs.contains("last_launch_elapsed") && now >= previous && now - previous < 15_000) return
         prefs.edit().putLong("last_launch_elapsed", now)
-            .putString("launch_process", deduplicationProcess).commit()
+            .putString("launch_process", deduplicationProcess).apply()
         PhoneWakeDiagnostics.record(context, "matched")
         val launch = Intent(context, DiPlayActivity::class.java).apply {
             putExtra(EXTRA_AUTO_CONNECT, launchToken)
@@ -51,7 +51,7 @@ class PhoneBluetoothReceiver : BroadcastReceiver() {
             .onSuccess { PhoneWakeDiagnostics.record(context, "startActivity-returned") }
             .onFailure { error ->
                 // A rejected activity launch must not suppress the next real ACL event.
-                prefs.edit().remove("last_launch_elapsed").remove("launch_process").commit()
+                prefs.edit().remove("last_launch_elapsed").remove("launch_process").apply()
                 PhoneWakeDiagnostics.record(context, "failed", error)
                 Log.w("DiPlayPhoneWake", "Bluetooth wake launch failed: ${error.javaClass.simpleName}")
             }
@@ -59,6 +59,9 @@ class PhoneBluetoothReceiver : BroadcastReceiver() {
 
     companion object {
         const val EXTRA_AUTO_CONNECT = "com.shihab.diplay.AUTO_CONNECT_SELECTED_PHONE"
+
+        /** USB-detach wired->wireless handoff: land on home and reconnect wireless automatically. */
+        const val EXTRA_USB_DETACH_WIRELESS = "com.shihab.diplay.USB_DETACH_WIRELESS_AUTO_CONNECT"
         private val deduplicationProcess: String = java.util.UUID.randomUUID().toString()
 
         /** DiPlayActivity is exported. Only this process knows the token, so only its own launch can connect. */

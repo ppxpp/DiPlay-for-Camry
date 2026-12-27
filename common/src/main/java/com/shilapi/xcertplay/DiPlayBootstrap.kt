@@ -77,26 +77,25 @@ internal object DiPlayPreferences {
         prefs(context).edit().putString("last_connected_phone_address", address)
             .putString("last_connected_phone_name", name).commit()
     }
-    private fun bootCount(context: Context): Int {
-        if (android.os.Build.VERSION.SDK_INT < 24) return -1
-        return runCatching {
-            android.provider.Settings.Global.getInt(context.contentResolver, "boot_count")
-        }.getOrDefault(-1)
-    }
+    /** Stable for this process; only used when the kernel boot id cannot be read. */
+    private val processBootId = java.util.UUID.randomUUID().toString()
+    private fun bootId(): String =
+        runCatching { File("/proc/sys/kernel/random/boot_id").readText().trim() }
+            .getOrNull()?.takeIf { it.isNotEmpty() } ?: processBootId
     fun recordAclSeenThisBoot(context: Context, address: String) {
         val prefs = context.getSharedPreferences("diplay_acl_seen", Context.MODE_PRIVATE)
-        val boot = bootCount(context)
-        val addresses = if (prefs.getInt("boot", -2) == boot) {
+        val boot = bootId()
+        val addresses = if (prefs.getString("boot_id", null) == boot) {
             prefs.getString("addresses", "").orEmpty().split(',').filter { it.isNotBlank() }.toMutableSet()
         } else {
             LinkedHashSet()
         }
         addresses.add(address.lowercase(java.util.Locale.ROOT))
-        prefs.edit().putInt("boot", boot).putString("addresses", addresses.joinToString(",")).commit()
+        prefs.edit().putString("boot_id", boot).putString("addresses", addresses.joinToString(",")).apply()
     }
     fun aclSeenThisBoot(context: Context): Set<String> {
         val prefs = context.getSharedPreferences("diplay_acl_seen", Context.MODE_PRIVATE)
-        if (prefs.getInt("boot", -2) != bootCount(context)) return emptySet()
+        if (prefs.getString("boot_id", null) != bootId()) return emptySet()
         return prefs.getString("addresses", "").orEmpty().split(',')
             .filter { it.isNotBlank() }
             .map { it.lowercase(java.util.Locale.ROOT) }

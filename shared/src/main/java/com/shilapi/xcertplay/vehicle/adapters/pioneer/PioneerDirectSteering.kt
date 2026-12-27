@@ -60,6 +60,12 @@ internal class PioneerDirectSteering(
             })
             if (!current(version, token)) { created.close(); return }
             registration = created
+            // onLost can advance the revision after register() returns; never mark a dead session registered.
+            if (!current(version, token)) {
+                registration = null
+                created.close()
+                return
+            }
             readyState = true
             lastError = null
             status("registered")

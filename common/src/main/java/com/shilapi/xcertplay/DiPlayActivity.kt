@@ -263,7 +263,6 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
      * Bluetooth settings, asks again.
      */
     private var iphoneQuestionAnswered = false
-    private var bootPhoneDetectionInFlight = false
     private var startupPickerDialog: AlertDialog? = null
     // Whether the question on screen came from an automatic start; such a question comes back after a recreate.
     private var startupPickerAutomatic = false
@@ -564,6 +563,9 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
             }
             handler.post { connect(true, automatic = true, analyticsSource = "bluetooth_auto") }
         }
+        if (consumeUsbDetachWirelessIntent(intent)) {
+            handler.post { if (!carPlayAlreadyOpen()) connect(true, automatic = true, analyticsSource = "usb_detach_auto") }
+        }
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
                 if (page != "home") navigateBack()
@@ -619,12 +621,21 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
             }
             handler.post { connect(true, automatic = true, analyticsSource = "bluetooth_auto") }
         }
+        if (consumeUsbDetachWirelessIntent(intent)) {
+            handler.post { if (!carPlayAlreadyOpen()) connect(true, automatic = true, analyticsSource = "usb_detach_auto") }
+        }
     }
     private fun consumeBluetoothAutoConnectIntent(intent: Intent): Boolean {
         val requested = intent.getStringExtra(PhoneBluetoothReceiver.EXTRA_AUTO_CONNECT) == PhoneBluetoothReceiver.launchToken
         intent.removeExtra(PhoneBluetoothReceiver.EXTRA_AUTO_CONNECT)
         return requested && DiPlayPreferences.connectOnPhoneBluetooth(this) &&
             DiPlayPreferences.phoneAddress(this) != null && setupError == null &&
+            !CarPlayBackgroundSession.hasProjection()
+    }
+    private fun consumeUsbDetachWirelessIntent(intent: Intent): Boolean {
+        val requested = intent.getStringExtra(PhoneBluetoothReceiver.EXTRA_USB_DETACH_WIRELESS) == PhoneBluetoothReceiver.launchToken
+        intent.removeExtra(PhoneBluetoothReceiver.EXTRA_USB_DETACH_WIRELESS)
+        return requested && AirPlayPersistence.loadWirelessEnabled(this) && setupError == null &&
             !CarPlayBackgroundSession.hasProjection()
     }
     private fun disclaimerStyle() = DisclaimerStyle(
@@ -1506,6 +1517,7 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
         card.addView(homeButton(getString(R.string.choose_iphone), false) { choosePhone() }, matchButton(if (compact) CONTROL_GAP_DP else 16, if (compact) 46 else 56))
         disconnectButton = homeButton(getString(R.string.disconnect), false) {
             disconnectButton?.isEnabled = false
+            ManualDisconnectGate.mark()
             CarPlayBackgroundSession.stop { runOnUiThread { refreshStatus() } }
         }.apply { visibility = View.GONE }
         card.addView(disconnectButton, matchButton(if (compact) CONTROL_GAP_DP else 16, if (compact) 46 else 56))
@@ -7844,6 +7856,9 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
     private var switchingPhone: Boolean
         get() = phoneSwitchInFlight.get()
         set(value) { phoneSwitchInFlight.set(value) }
+    private var bootPhoneDetectionInFlight: Boolean
+        get() = bootPhoneDetectionFlag.get()
+        set(value) { bootPhoneDetectionFlag.set(value) }
 
     /**
      * Automatic wireless start on the vehicle-hotspot mode: the car's paired Bluetooth list decides
@@ -7852,8 +7867,7 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
      * driver is asked.
      */
     private fun detectBootPhones(analyticsSource: String) {
-        if (bootPhoneDetectionInFlight || switchingPhone) return
-        bootPhoneDetectionInFlight = true
+        if (switchingPhone || !bootPhoneDetectionFlag.compareAndSet(false, true)) return
         pendingWirelessAnalyticsSource = analyticsSource
         Thread({
             try {
@@ -9243,6 +9257,7 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
 
     companion object {
         private val phoneSwitchInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
+        private val bootPhoneDetectionFlag = java.util.concurrent.atomic.AtomicBoolean(false)
         internal fun isDefaultEntry(intent: Intent): Boolean =
             !intent.hasExtra("page") && (intent.action == null || intent.action == Intent.ACTION_MAIN)
 

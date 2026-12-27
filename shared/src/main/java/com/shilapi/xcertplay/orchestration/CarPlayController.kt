@@ -978,11 +978,17 @@ class CarPlayController(
     fun requestSiri(expectedSession: Any?): Boolean {
         if (closed) return false
         val session = activeSession ?: return false
-        if (expectedSession != null && (session !== expectedSession || session.isClosed)) return false
+        if (expectedSession != null && (session !== expectedSession || session.isClosed)) {
+            audioControlLog("command=SIRI outcome=rejected_stale_wheel_session")
+            return false
+        }
         return try {
             if ((LocalConnectionExperiments.TOUCH_COALESCING || com.shilapi.xcertplay.pioneer.PioneerDebugRuntime.touchCoalescingComparisonEnabled)) pioneerTouchQueue.barrier()
             touchExecutor.execute {
-                if (expectedSession != null && (closed || activeSession !== expectedSession || session.isClosed)) return@execute
+                if (expectedSession != null && (closed || activeSession !== expectedSession || session.isClosed)) {
+                    audioControlLog("command=SIRI outcome=rejected_stale_wheel_session")
+                    return@execute
+                }
                 session.invokeSiri()
             }
             true
@@ -1004,11 +1010,17 @@ class CarPlayController(
     private fun sendTelephony(index: Int, expectedSession: Any?): Boolean {
         if (closed) return false
         val session = activeSession ?: return false
-        if (expectedSession != null && (session !== expectedSession || session.isClosed)) return false
+        if (expectedSession != null && (session !== expectedSession || session.isClosed)) {
+            audioControlLog("command=TELEPHONY index=$index outcome=rejected_stale_wheel_session")
+            return false
+        }
         return try {
             if ((LocalConnectionExperiments.TOUCH_COALESCING || com.shilapi.xcertplay.pioneer.PioneerDebugRuntime.touchCoalescingComparisonEnabled)) pioneerTouchQueue.barrier()
             touchExecutor.execute {
-                if (expectedSession != null && (closed || activeSession !== expectedSession || session.isClosed)) return@execute
+                if (expectedSession != null && (closed || activeSession !== expectedSession || session.isClosed)) {
+                    audioControlLog("command=TELEPHONY index=$index outcome=rejected_stale_wheel_session")
+                    return@execute
+                }
                 session.sendTelephony(index)
             }
             true
@@ -1996,7 +2008,11 @@ class CarPlayController(
                             rebuildPioneerBluetoothBootstrap(
                                 generation,
                                 ssid = {
-                                    bluetoothSsidLatch.await(150, TimeUnit.SECONDS)
+                                    val ssidDeadline = SystemClock.elapsedRealtime() + 150_000
+                                    while (!bluetoothSsidLatch.await(200, TimeUnit.MILLISECONDS)) {
+                                        if (pioneerWirelessCancelled.get() ||
+                                            SystemClock.elapsedRealtime() >= ssidDeadline) break
+                                    }
                                     bluetoothSsid.get()
                                         ?: throw IOException("Hotspot failed before Bluetooth identification")
                                 },
@@ -2010,16 +2026,23 @@ class CarPlayController(
                 }
             }, "pioneer-bluetooth-parallel").apply { isDaemon = true; start() } else null
             val parallelStartedAt = SystemClock.elapsedRealtime()
-            val hotspotInfo = if (pioneerVehicleWireless) {
-                val retryDeadline = SystemClock.elapsedRealtime() + WIRELESS_AP_RETRY_BUDGET_MILLIS
-                modules.ensure(
-                    WirelessModule.AP,
-                    maxAttempts = 2,
-                    reset = ::resetWirelessApModule,
-                    shouldRetry = { it.isRetryableWirelessFailure() },
-                ) { startWirelessHotspot(generation, retryDeadline) }
-            } else {
-                startWirelessHotspot(generation)
+            val hotspotInfo = try {
+                if (pioneerVehicleWireless) {
+                    val retryDeadline = SystemClock.elapsedRealtime() + WIRELESS_AP_RETRY_BUDGET_MILLIS
+                    modules.ensure(
+                        WirelessModule.AP,
+                        maxAttempts = 2,
+                        reset = ::resetWirelessApModule,
+                        shouldRetry = { it.isRetryableWirelessFailure() && bluetoothError.get() == null },
+                    ) { startWirelessHotspot(generation, retryDeadline) }
+                } else {
+                    startWirelessHotspot(generation)
+                }
+            } catch (failure: Throwable) {
+                // Release the parallel Bluetooth thread even when the AP never comes up; with no SSID
+                // it fails fast instead of waiting out the full latch timeout.
+                bluetoothSsidLatch.countDown()
+                throw failure
             }
             bluetoothSsid.set(hotspotInfo.ssid)
             bluetoothSsidLatch.countDown()
@@ -2028,6 +2051,7 @@ class CarPlayController(
             }
             if (isStaleWirelessRun(generation)) {
                 pioneerWirelessCancelled.set(true)
+                bluetoothSsidLatch.countDown()
                 bluetoothThread?.join(5_000)
                 return
             }

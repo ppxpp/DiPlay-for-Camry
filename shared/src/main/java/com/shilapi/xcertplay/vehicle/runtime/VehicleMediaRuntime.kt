@@ -234,7 +234,7 @@ class VehicleMediaRuntime private constructor(
             }
         }
         fun create(context: Context, sendCommand: (MediaCommand) -> Boolean, report: (String) -> Unit,
-                   onWheelKey: (Any, KeyEvent) -> Boolean = { _, _ -> false },
+                   onWheelKey: (Any, KeyEvent) -> Boolean,
                    wheelActionCount: () -> Long = { 0L }): VehicleMediaRuntime? =
             if (VehicleAudioRouting.available) VehicleMediaRuntime(context, sendCommand, report, onWheelKey, wheelActionCount) else null
     }

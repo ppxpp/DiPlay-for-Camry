@@ -277,11 +277,16 @@ internal class BydHudRouteState(
                 hasAngle = hasAngle || existing?.hasAngle == true,
                 exitAngle = exitAngle ?: existing?.exitAngle ?: 0,
             )
-        } else if (maneuverId != null && existing != null && (afterRoad != null || routeRoad != null)) {
-            // A later 0x5202 may only correct a road name and omit the maneuver type.
+        } else if (maneuverId != null && existing != null &&
+            (afterRoad != null || routeRoad != null || junctionType != null || exitAngle != null || drivingSide != null)) {
+            // A later 0x5202 may correct fields without repeating the maneuver type; merge like the typed branch.
             maneuvers[maneuverId] = existing.copy(
+                drivingSide = drivingSide ?: existing.drivingSide,
                 afterRoad = afterRoad ?: existing.afterRoad,
                 routeRoad = routeRoad ?: existing.routeRoad,
+                junctionType = junctionType ?: existing.junctionType,
+                hasAngle = hasAngle || existing.hasAngle,
+                exitAngle = exitAngle ?: existing.exitAngle,
             )
         }
         return if (current() != null) BydHudRouteChange.GUIDANCE else BydHudRouteChange.NONE

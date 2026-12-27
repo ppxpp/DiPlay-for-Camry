@@ -109,6 +109,20 @@ class PioneerSteeringKeyRouterTest {
         assertEquals(listOf<VehicleWheelAction>(VehicleWheelAction.EndCall), sent)
     }
 
+    @Test fun zeroDownTimePressesAreNotDeduped() {
+        val sent = mutableListOf<VehicleWheelAction>()
+        val router = PioneerSteeringKeyRouter { sent.add(it); true }
+        router.setEnabled(true)
+        assertTrue(router.onKey(key(554, down = 0)))
+        assertTrue(router.onKey(key(554, KeyEvent.ACTION_UP, down = 0)))
+        assertTrue(router.onKey(key(554, down = 0)))
+        assertTrue(router.onKey(key(554, KeyEvent.ACTION_UP, down = 0)))
+        assertEquals(listOf(
+            VehicleWheelAction.Media(CarPlayMediaButton.NEXT),
+            VehicleWheelAction.Media(CarPlayMediaButton.NEXT),
+        ), sent)
+    }
+
     @Test fun samePhysicalPressFromBothEntriesActsOnce() {
         val sent = mutableListOf<VehicleWheelAction>()
         val router = PioneerSteeringKeyRouter { sent.add(it); true }

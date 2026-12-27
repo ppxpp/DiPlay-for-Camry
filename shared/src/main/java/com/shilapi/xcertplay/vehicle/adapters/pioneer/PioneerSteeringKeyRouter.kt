@@ -85,6 +85,8 @@ class PioneerSteeringKeyRouter(private val send: (VehicleWheelAction) -> Boolean
 
     /** Claim a physical press so two entries delivering it (possibly with different key codes) do not both act. */
     private fun claim(downTime: Long): Boolean {
+        // Vendor-synthesized events may carry no usable downTime; deduping on it would swallow every press.
+        if (downTime <= 0L) return true
         if (dispatched.containsKey(downTime)) return false
         dispatched[downTime] = Unit
         if (dispatched.size > DEDUPE_LIMIT) dispatched.remove(dispatched.keys.first())

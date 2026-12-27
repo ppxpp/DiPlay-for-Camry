@@ -34,9 +34,6 @@ internal object PioneerPhoneSwitchPolicy {
         return if (mask and 0x03 == 0) 0 else mask
     }
 
-    fun clearsPrevious(requested: Int, previousConfigured: Int): Boolean =
-        requested and previousConfigured != 0
-
     fun rollbackMask(previousConfigured: Int): Int = previousConfigured and 0xFF
 
     fun bootSyncAction(
