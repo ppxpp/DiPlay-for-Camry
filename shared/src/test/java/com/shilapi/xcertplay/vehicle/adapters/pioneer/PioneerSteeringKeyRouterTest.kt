@@ -33,18 +33,18 @@ class PioneerSteeringKeyRouterTest {
         ), sent)
     }
 
-    @Test fun disabledUnknownAndOrphanRepeatAreNotConsumed() {
+    @Test fun disabledUnknownAndRepeatDoNotSend() {
         var count = 0
         val router = PioneerSteeringKeyRouter { count++; true }
         assertFalse(router.onKey(key(554)))
         router.setEnabled(true)
-        assertFalse(router.onKey(key(554, repeat = 2)))
-        assertFalse(router.onKey(key(555, KeyEvent.ACTION_UP)))
+        assertTrue(router.onKey(key(554, repeat = 2)))
+        assertTrue(router.onKey(key(555, KeyEvent.ACTION_UP)))
         assertFalse(router.onKey(key(KeyEvent.KEYCODE_VOLUME_UP)))
         assertEquals(0, count)
     }
 
-    @Test fun disconnectClearsPressAndRejectedCommandDoesNotConsumeRelease() {
+    @Test fun disconnectClearsPressAndRecognizedKeysStayConsumedWhenSendRejects() {
         var accepts = true
         val router = PioneerSteeringKeyRouter { accepts }
         router.setEnabled(true)
@@ -53,8 +53,8 @@ class PioneerSteeringKeyRouterTest {
         assertFalse(router.onKey(key(554, KeyEvent.ACTION_UP)))
         router.setEnabled(true)
         accepts = false
-        assertFalse(router.onKey(key(555)))
-        assertFalse(router.onKey(key(555, KeyEvent.ACTION_UP)))
+        assertTrue(router.onKey(key(555)))
+        assertTrue(router.onKey(key(555, KeyEvent.ACTION_UP)))
     }
 
     @Test fun mapsPioneerAndStandardMediaKeysAndSiri() {
@@ -101,10 +101,12 @@ class PioneerSteeringKeyRouterTest {
         assertEquals(listOf<VehicleWheelAction>(VehicleWheelAction.EndCall), sent)
     }
 
-    @Test fun phoneReleaseWithoutDownIsNotConsumed() {
-        val router = PioneerSteeringKeyRouter { true }
+    @Test fun phoneReleaseWithoutDownActsUsingItsHoldTime() {
+        val sent = mutableListOf<VehicleWheelAction>()
+        val router = PioneerSteeringKeyRouter { sent.add(it); true }
         router.setEnabled(true)
-        assertFalse(router.onKey(key(561, KeyEvent.ACTION_UP, down = 1_000, eventTime = 1_100)))
+        assertTrue(router.onKey(key(561, KeyEvent.ACTION_UP, down = 1_000, eventTime = 1_600)))
+        assertEquals(listOf<VehicleWheelAction>(VehicleWheelAction.EndCall), sent)
     }
 
     @Test fun samePhysicalPressFromBothEntriesActsOnce() {

@@ -67,9 +67,8 @@ internal class PioneerKeyManagerClient(
             request.writeInterfaceToken(SERVICE)
             request.writeStrongBinder(callback)
             if (mode != null) request.writeInt(mode)
+            // The field-tested reference client ignores the reply body; the system service may write none.
             check(service.transact(code, request, reply, 0)) { "原车按键事务未处理: $code" }
-            check(reply.dataAvail() >= 4) { "原车按键事务回复缺失: $code" }
-            reply.readException()
         } finally { reply.recycle(); request.recycle() }
     }
 

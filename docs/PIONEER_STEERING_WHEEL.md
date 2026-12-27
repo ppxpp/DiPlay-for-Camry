@@ -28,11 +28,13 @@ key_manager 回调 ─┐
 WheelKeyService ──┘
 ```
 
-`PioneerDirectSteering` 负责按 CarPlay 会话注册/注销 `key_manager`（注册事务 1、注册参数 5、注销事务 2；监听接口 `jp.pioneer.ceam.KeyManager.IKeyManagerListener`），并把原始 `KeyEvent` 交给 `PioneerWheelKeys`。分发到 `CarPlayController` 的接口都带会话校验：
+`PioneerDirectSteering` 负责按 CarPlay 会话注册/注销 `key_manager`（注册事务 1、注册参数 5、注销事务 2；监听接口 `jp.pioneer.ceam.KeyManager.IKeyManagerListener`），并把原始 `KeyEvent` 交给 `PioneerWheelKeys`。如果注册时 `key_manager` 尚未就绪、注册失败或服务死亡，会在当前 CarPlay 会话内每 250ms 重试，直到注册成功、会话切换或关闭；避免首次进 CarPlay 方控失效后必须重连才恢复。分发到 `CarPlayController` 的接口都带会话校验：
 
 - `sendMediaButton(index, "vehicle_key_manager", expectedSession)`
 - `requestSiri(expectedSession)`
 - `answerCall(expectedSession)` / `endCall(expectedSession)`
+
+参考实现 v72 在启动页、无障碍服务连接/轮询、会话服务和 CarPlay 界面创建等多处调用全局 `ensure()` 来兜底注册；本实现按 CarPlay 会话注册并在会话内重试，因此不需要这些全局落点，也不会在没有 CarPlay 会话时抢按键。
 
 ## 提示音
 

@@ -172,6 +172,7 @@ class PioneerDirectSteeringTest {
         val reports = LinkedBlockingQueue<String>()
         var count = 0
         val steering = PioneerDirectSteering({ _, _ -> count++; true }, { reports.offer(it) },
+            retryDelayMillis = 60_000L,
             client = PioneerKeyManagerClient { service })
         try {
             steering.sessionChanged(Any())
@@ -192,6 +193,7 @@ class PioneerDirectSteeringTest {
     @Test fun registrationFailureClearsReadyAndPublishesError() {
         val reports = LinkedBlockingQueue<String>()
         val steering = PioneerDirectSteering({ _, _ -> true }, { reports.offer(it) },
+            retryDelayMillis = 60_000L,
             client = PioneerKeyManagerClient { null })
         try {
             assertFalse(steering.ready)
@@ -204,6 +206,21 @@ class PioneerDirectSteeringTest {
             assertEquals("failed", state.getString("state"))
             assertEquals(0, state.getInt("commands"))
             assertFalse(state.isNull("error"))
+        } finally { steering.close() }
+    }
+
+    @Test fun registrationRetriesUntilKeyManagerBecomesReady() {
+        val service = Service()
+        val reports = LinkedBlockingQueue<String>()
+        var attempts = 0
+        val steering = PioneerDirectSteering({ _, _ -> true }, { reports.offer(it) },
+            retryDelayMillis = 30L,
+            client = PioneerKeyManagerClient { if (++attempts < 3) null else service })
+        try {
+            steering.sessionChanged(Any())
+            awaitReport(reports, "Vehicle: direct wheel state=registered")
+            assertTrue(steering.ready)
+            assertTrue(attempts >= 3)
         } finally { steering.close() }
     }
 }

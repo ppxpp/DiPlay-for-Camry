@@ -5,6 +5,7 @@ import com.shilapi.xcertplay.pioneer.PioneerDebugRuntime
 import org.json.JSONObject
 import java.io.Closeable
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 
 /** Registration has its own worker: a slow vendor Binder cannot hold HUD or audio workers. */
@@ -12,6 +13,7 @@ internal class PioneerDirectSteering(
     private val onKey: (Any, KeyEvent) -> Boolean,
     private val report: (String) -> Unit,
     private val actionCount: () -> Long = { 0L },
+    private val retryDelayMillis: Long = 250L,
     private val client: PioneerKeyManagerClient = PioneerKeyManagerClient(),
 ) : Closeable {
     @Volatile private var owner: Any? = null
@@ -19,6 +21,7 @@ internal class PioneerDirectSteering(
     @Volatile private var readyState = false
     private val revision = AtomicLong()
     private var registration: Closeable? = null // Access only on registrationWorker.
+    private var lastError: String? = null
 
     init { status("idle") }
 
@@ -29,6 +32,7 @@ internal class PioneerDirectSteering(
         if (closed) return
         readyState = false
         owner = token
+        lastError = null
         val version = revision.incrementAndGet()
         status(if (token == null) "stopped" else "registering")
         registrationWorker.execute {
@@ -36,26 +40,50 @@ internal class PioneerDirectSteering(
             if (!current(version, token)) return@execute
             releaseRegistration()
             if (token == null) return@execute
-            try {
-                val created = client.register(onKey = { event ->
-                    current(version, token) && onKey(token, event)
-                }, onLost = {
-                    if (current(version, token) && revision.compareAndSet(version, version + 1)) {
-                        readyState = false
-                        status("failed", "原车按键服务已断开，请重新连接 CarPlay")
-                    }
-                })
-                if (!current(version, token)) { created.close(); return@execute }
-                registration = created
-                readyState = true
-                status("registered")
-            } catch (error: Exception) {
-                if (current(version, token)) {
+            attemptRegister(version, token)
+        }
+    }
+
+    /** Register now, and keep retrying while this session is current: the service can become ready after boot. */
+    private fun attemptRegister(version: Long, token: Any) {
+        if (!current(version, token)) return
+        try {
+            val created = client.register(onKey = { event ->
+                current(version, token) && onKey(token, event)
+            }, onLost = {
+                if (current(version, token) && revision.compareAndSet(version, version + 1)) {
                     readyState = false
-                    status("failed", "${error.javaClass.simpleName}: ${error.message}")
+                    lastError = null
+                    status("failed", "原车按键服务已断开，请重新连接 CarPlay")
+                    scheduleRetry(version + 1, token)
                 }
+            })
+            if (!current(version, token)) { created.close(); return }
+            registration = created
+            readyState = true
+            lastError = null
+            status("registered")
+        } catch (error: Exception) {
+            if (current(version, token)) {
+                readyState = false
+                val detail = "${error.javaClass.simpleName}: ${error.message}"
+                if (detail != lastError) {
+                    lastError = detail
+                    status("failed", detail)
+                }
+                scheduleRetry(version, token)
             }
         }
+    }
+
+    private fun scheduleRetry(version: Long, token: Any) {
+        if (!current(version, token)) return
+        registrationWorker.schedule({
+            if (current(version, token)) {
+                releaseRegistration()
+                attemptRegister(version, token)
+            }
+        }, retryDelayMillis, TimeUnit.MILLISECONDS)
     }
 
     private fun current(version: Long, token: Any?): Boolean =
@@ -87,7 +115,7 @@ internal class PioneerDirectSteering(
     }
 
     companion object {
-        private val registrationWorker = Executors.newSingleThreadExecutor { task ->
+        private val registrationWorker = Executors.newSingleThreadScheduledExecutor { task ->
             Thread(task, "diplay-pioneer-wheel-registration").apply { isDaemon = true }
         }
     }

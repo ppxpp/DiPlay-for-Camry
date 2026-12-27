@@ -7,9 +7,11 @@ import com.shilapi.xcertplay.vehicle.api.VehicleWheelAction
 /**
  * Pioneer steering-wheel keys mapped to CarPlay actions. One command per physical press; a press
  * delivered by both the key_manager callback and the accessibility key filter is executed once.
+ * Recognized keys are consumed for every action; only the first ACTION_DOWN (or the phone key's
+ * ACTION_UP) executes a command.
  */
 class PioneerSteeringKeyRouter(private val send: (VehicleWheelAction) -> Boolean) {
-    private data class Press(val downTime: Long, val deviceId: Int, val accepted: Boolean)
+    private data class Press(val downTime: Long, val deviceId: Int)
     private data class PhonePress(val downTime: Long, val deviceId: Int, var released: Boolean = false)
 
     private val presses = mutableMapOf<Int, Press>()
@@ -28,31 +30,23 @@ class PioneerSteeringKeyRouter(private val send: (VehicleWheelAction) -> Boolean
         if (!enabled || !isCurrent()) return false
         if (event.keyCode == PHONE_KEY) return onPhoneKey(event)
         val action = actionForKey(event.keyCode) ?: return false
-        val previous = presses[event.keyCode]
-        val same = previous != null && previous.downTime == event.downTime && previous.deviceId == event.deviceId
         return when (event.action) {
-            KeyEvent.ACTION_DOWN -> when {
-                same -> previous!!.accepted
-                event.repeatCount != 0 -> false
-                event.isCanceled -> {
-                    presses[event.keyCode] = Press(event.downTime, event.deviceId, false)
-                    false
-                }
-                !claim(event.downTime) -> {
-                    presses[event.keyCode] = Press(event.downTime, event.deviceId, true)
+            KeyEvent.ACTION_DOWN -> {
+                val previous = presses[event.keyCode]
+                val same = previous != null && previous.downTime == event.downTime && previous.deviceId == event.deviceId
+                if (!same) presses[event.keyCode] = Press(event.downTime, event.deviceId)
+                if (same || event.repeatCount != 0 || event.isCanceled) {
+                    true
+                } else {
+                    if (claim(event.downTime)) runCatching { send(action) }
                     true
                 }
-                else -> {
-                    val accepted = runCatching { send(action) }.getOrDefault(false)
-                    presses[event.keyCode] = Press(event.downTime, event.deviceId, accepted)
-                    accepted
-                }
             }
-            KeyEvent.ACTION_UP -> if (same) {
+            KeyEvent.ACTION_UP -> {
                 presses.remove(event.keyCode)
-                previous!!.accepted
-            } else false
-            else -> false
+                true
+            }
+            else -> true
         }
     }
 
@@ -64,18 +58,29 @@ class PioneerSteeringKeyRouter(private val send: (VehicleWheelAction) -> Boolean
                 if (!same) phonePress = PhonePress(event.downTime, event.deviceId)
                 true
             }
-            KeyEvent.ACTION_UP -> if (!same) false else {
-                val press = previous!!
-                if (!press.released) {
-                    press.released = true
-                    val held = (event.eventTime - event.downTime).coerceAtLeast(0L)
-                    val action = if (held >= PHONE_HOLD_MILLIS) VehicleWheelAction.EndCall else VehicleWheelAction.AnswerCall
-                    runCatching { send(action) }
+            KeyEvent.ACTION_UP -> {
+                if (same) {
+                    val press = previous!!
+                    if (!press.released) {
+                        press.released = true
+                        firePhone(event)
+                    }
+                } else {
+                    // A release whose DOWN was missed (e.g. registration finished mid-press) still acts.
+                    phonePress = PhonePress(event.downTime, event.deviceId, released = true)
+                    firePhone(event)
                 }
                 true
             }
-            else -> false
+            else -> true
         }
+    }
+
+    private fun firePhone(event: KeyEvent) {
+        if (!claim(event.downTime)) return
+        val held = (event.eventTime - event.downTime).coerceAtLeast(0L)
+        val action = if (held >= PHONE_HOLD_MILLIS) VehicleWheelAction.EndCall else VehicleWheelAction.AnswerCall
+        runCatching { send(action) }
     }
 
     /** Claim a physical press so two entries delivering it (possibly with different key codes) do not both act. */
