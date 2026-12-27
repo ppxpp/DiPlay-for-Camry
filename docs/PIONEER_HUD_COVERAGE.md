@@ -31,7 +31,7 @@
 
 生命周期：5 条路线均观察到模拟开始 33 和结束 35；路口场景出现 TBT 43 与 ARROWGUIDE 44。主动路线替换后观察到新目的地的引导；主动取消观察到 35，等待 1 秒后继续观察 4 秒，引导包数为 0。
 
-代码缺口：此前 PioneerNavigationBridge 将环岛出口与入口都输出 ISLAND_IN_AUTONAVI，本次将明确的 ROUNDABOUT_EXIT 单独映射为 ISLAND_OUT_AUTONAVI。复杂环岛出口编号仍未实现，不以本次入口/出口覆盖代替编号验收。
+代码状态：此前 PioneerNavigationBridge 将环岛出口与入口都输出 ISLAND_IN_AUTONAVI；现在 `PioneerDirectionCodes` 按 V35 方向码表区分环岛进入/退出、`ISLAND_IN_1..9` 出口编号以及高德 `1000` 系列/腾讯码表，并解析 `0x5202` 的出口角度与 junction 类型。该增强仍待实车验收，不以静态映射代替显示验证。
 
 仍未证实：扩展图标 65/66 的语义、途经点专用引导、偏航自动重算、左侧通行/反向环岛、CarPlay 各原始转向类型以及硬件显示持续时间。高德图标码与 DiPlay 内部 BYD 码不是同一枚举，不能直接套用。
 

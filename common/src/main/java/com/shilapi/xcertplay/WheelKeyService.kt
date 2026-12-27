@@ -224,6 +224,7 @@ class WheelKeyService : AccessibilityService() {
         }
         if (navigationKeys.owns(event.keyCode, event.deviceId, event.downTime)) return navigationKey(event)
         if (CarPlayCallKeys.onKey(this, event.keyCode, down)) return true
+        if (pioneerWheelKey(event)) return true
         val key = WheelKey.of(event)
         if (BydOutputSettings.carPlayCallControls(this) &&
             CarPlayMediaButton.opensSiriWhileCarPlay(event.keyCode) &&
@@ -335,6 +336,17 @@ class WheelKeyService : AccessibilityService() {
         }
         rearmTimedMode()
         return true
+    }
+
+    /** Keys also delivered through the Pioneer key_manager; route them before the wheel service's own roles. */
+    private fun pioneerWheelKey(event: KeyEvent): Boolean {
+        if (!PioneerWheelKeys.isSupportedKey(event.keyCode)) return false
+        if (learning != null || WheelZoomSettings.joystick(this)) return false
+        if (WheelZoomSettings.enabled(this)) {
+            val key = WheelKey.of(event)
+            if (WheelZoomSettings.isSiriKey(this, key) || WheelZoomSettings.isMediaPlayPauseKey(this, key)) return false
+        }
+        return PioneerWheelKeys.onAccessibilityEvent(event)
     }
 
     private fun navigationKey(event: KeyEvent): Boolean = navigationKeys.onKey(

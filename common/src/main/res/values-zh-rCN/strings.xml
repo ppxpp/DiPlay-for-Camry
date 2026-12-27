@@ -1246,4 +1246,12 @@
     <string name="settings_cluster_song_worker_hint">通过 ADB 保持一个写入进程常驻，不再每次更新都启动新进程，并从车机自身的软件读取音乐来源 ID。音乐卡片不更新时可以试试；已经正常显示就保持关闭。立即生效。</string>
     <string name="settings_ambient_short_beats">保留短拍</string>
     <string name="settings_ambient_short_beats_description">落在两次灯光写入之间的短拍也会显示到灯上，灯光可能闪动得更频繁。保存后生效。</string>
+    <string name="phone_bt_connected">蓝牙已连接</string>
+    <string name="phone_last_connected">上次连接</string>
+    <string name="phone_not_connected">未连接</string>
+    <string name="phone_selected">已选择</string>
+    <string name="switching_bluetooth_to">正在切换蓝牙到 %1$s…</string>
+    <string name="switched_to_phone">已切换到 %1$s</string>
+    <string name="switch_phone_failed">切换失败。请确认两部 iPhone 蓝牙已开并在车内。</string>
+    <string name="switch_phone_failed_rolled_back">切换失败，已恢复 %1$s。请确认另一部 iPhone 蓝牙已开并在车内。</string>
 </resources>

@@ -538,7 +538,10 @@ class CarPlayController(
         com.shilapi.xcertplay.pioneer.PioneerConnectionTasks.update("media", "RUNNING")
         connectionProgress?.step(ConnectionStep.VIDEO)
         if (!current()) return
-        if (replacement) vehicleSessionListener?.invoke(session, true)
+        if (replacement) {
+            com.shilapi.xcertplay.hud.ToyotaMeterSong.onCarPlayHidden()
+            vehicleSessionListener?.invoke(session, true)
+        }
         if (!current()) return
         val btPrefs = appContext.getSharedPreferences("xcertplay_airplay", android.content.Context.MODE_PRIVATE)
         if (!current()) return
@@ -612,6 +615,7 @@ class CarPlayController(
                 }
             }
             if (endedCurrent) {
+                com.shilapi.xcertplay.hud.ToyotaMeterSong.onCarPlayHidden()
                 vehicleSessionListener?.invoke(session, false)
                 finishRouteGuidance()
                 synchronized(albumReplayLock) { initialArtworkReplay = null }
@@ -626,6 +630,7 @@ class CarPlayController(
                     playbackStatus.clearAll()?.let { it to wasPlaying }
                 }?.let { (cleared, wasPlaying) ->
                     nowPlayingListener?.invoke(cleared)
+                    com.shilapi.xcertplay.hud.ToyotaMeterSong.onNowPlaying(cleared)
                     if (wasPlaying) playbackListener?.invoke(false)
                 }
             }
@@ -640,6 +645,7 @@ class CarPlayController(
             if (type == 110) {
                 connectionProgress?.transportTasks()
                 connectionProgress?.firstFrame()
+                com.shilapi.xcertplay.hud.ToyotaMeterSong.onCarPlayShown()
                 recordRenderedConnectionReady()
             }
             uiListener?.onScreenFrameOutput(session, type)
@@ -808,7 +814,11 @@ class CarPlayController(
                 unreadableReason = listener::gearUnreadableReason,
             ).also { it.start() }
         }
-        if(!pioneerVehicleWireless) com.shilapi.xcertplay.vehicle.adapters.pioneer.wireless.PioneerHotspotRetention.clearAsync()
+        if (pioneerVehicleWireless) {
+            com.shilapi.xcertplay.vehicle.adapters.pioneer.wireless.PioneerHotspotRetention.allowRetention()
+        } else {
+            com.shilapi.xcertplay.vehicle.adapters.pioneer.wireless.PioneerHotspotRetention.suppressRetentionForWired()
+        }
         if (config.transport == CarPlayTransport.WIRED) {
             permissionCloseable = iphoneHost.registerPermissionReceiver(::onIphonePermission)
             attachCloseable = iphoneHost.registerAttachReceiver(::onIphoneAttached)
@@ -962,12 +972,25 @@ class CarPlayController(
     }
 
     /** Opens Siri on the iPhone, as the car's voice button does in CarPlay. */
-    fun requestSiri(): Boolean {
+    fun requestSiri(): Boolean = requestSiri(null)
+
+    /** Opens Siri only while [expectedSession] is still the active session. */
+    fun requestSiri(expectedSession: Any?): Boolean {
         if (closed) return false
         val session = activeSession ?: return false
+        if (expectedSession != null && (session !== expectedSession || session.isClosed)) {
+            audioControlLog("command=SIRI outcome=rejected_stale_wheel_session")
+            return false
+        }
         return try {
             if ((LocalConnectionExperiments.TOUCH_COALESCING || com.shilapi.xcertplay.pioneer.PioneerDebugRuntime.touchCoalescingComparisonEnabled)) pioneerTouchQueue.barrier()
-            touchExecutor.execute { session.invokeSiri() }
+            touchExecutor.execute {
+                if (expectedSession != null && (closed || activeSession !== expectedSession || session.isClosed)) {
+                    audioControlLog("command=SIRI outcome=rejected_stale_wheel_session")
+                    return@execute
+                }
+                session.invokeSiri()
+            }
             true
         } catch (_: Exception) {
             false
@@ -975,17 +998,31 @@ class CarPlayController(
     }
 
     /** Answers the ringing call on the iPhone (telephony Hook Switch), as the wheel's call button does. */
-    fun answerCall(): Boolean = sendTelephony(TELEPHONY_HOOK_SWITCH)
+    fun answerCall(): Boolean = answerCall(null)
+
+    fun answerCall(expectedSession: Any?): Boolean = sendTelephony(TELEPHONY_HOOK_SWITCH, expectedSession)
 
     /** Ends the current call or declines the ringing one (telephony Drop). */
-    fun endCall(): Boolean = sendTelephony(TELEPHONY_DROP)
+    fun endCall(): Boolean = endCall(null)
 
-    private fun sendTelephony(index: Int): Boolean {
+    fun endCall(expectedSession: Any?): Boolean = sendTelephony(TELEPHONY_DROP, expectedSession)
+
+    private fun sendTelephony(index: Int, expectedSession: Any?): Boolean {
         if (closed) return false
         val session = activeSession ?: return false
+        if (expectedSession != null && (session !== expectedSession || session.isClosed)) {
+            audioControlLog("command=TELEPHONY index=$index outcome=rejected_stale_wheel_session")
+            return false
+        }
         return try {
             if ((LocalConnectionExperiments.TOUCH_COALESCING || com.shilapi.xcertplay.pioneer.PioneerDebugRuntime.touchCoalescingComparisonEnabled)) pioneerTouchQueue.barrier()
-            touchExecutor.execute { session.sendTelephony(index) }
+            touchExecutor.execute {
+                if (expectedSession != null && (closed || activeSession !== expectedSession || session.isClosed)) {
+                    audioControlLog("command=TELEPHONY index=$index outcome=rejected_stale_wheel_session")
+                    return@execute
+                }
+                session.sendTelephony(index)
+            }
             true
         } catch (_: Exception) {
             false
@@ -1053,7 +1090,10 @@ class CarPlayController(
             com.shilapi.xcertplay.pioneer.PioneerUsbPolicy.enabled(appContext) &&
             !com.shilapi.xcertplay.pioneer.PioneerMediaControlSettings.acceptsPlayback(appContext)
 
-    fun sendMediaButton(index: Int, source: String): Boolean {
+    fun sendMediaButton(index: Int, source: String): Boolean = sendMediaButton(index, source, null)
+
+    /** A physical key belongs to the session that registered its callback. */
+    fun sendMediaButton(index: Int, source: String, expectedSession: Any?): Boolean {
         val safeSource = source.take(80).replace(Regex("[^A-Za-z0-9_.:-]"), "_")
         if (closed) {
             audioControlLog("command=$index source=$safeSource outcome=rejected_closed")
@@ -1064,13 +1104,21 @@ class CarPlayController(
             // Consume ignored bridge commands successfully so the companion cannot fall back to its player.
             return true
         }
-        val revision = mediaIntentRevision.incrementAndGet()
         val session = activeSession
+        if (expectedSession != null && (session == null || session !== expectedSession || session.isClosed)) {
+            audioControlLog("command=$index source=$safeSource outcome=rejected_stale_wheel_session")
+            return false
+        }
+        val revision = mediaIntentRevision.incrementAndGet()
         audioControlLog("command=$index source=$safeSource revision=$revision phonePlaying=${nowPlayingSnapshot().playing} outcome=${if (session == null) "rejected_no_session" else "enqueue"}")
         if (session == null) return false
         return try {
             if ((LocalConnectionExperiments.TOUCH_COALESCING || com.shilapi.xcertplay.pioneer.PioneerDebugRuntime.touchCoalescingComparisonEnabled)) pioneerTouchQueue.barrier()
             touchExecutor.execute {
+                if (expectedSession != null && (closed || activeSession !== expectedSession || session.isClosed)) {
+                    audioControlLog("command=$index source=$safeSource revision=$revision outcome=rejected_stale_wheel_session")
+                    return@execute
+                }
                 if (blocksVehiclePlayback(index, safeSource)) {
                     audioControlLog("command=$index source=$safeSource revision=$revision outcome=ignored_vehicle_playback_disabled")
                     return@execute
@@ -1345,6 +1393,7 @@ class CarPlayController(
             playbackStatus.acceptUpdate(frame)?.let { it to (it.playing != previousPlaying) }
         }?.let { (update, playingChanged) ->
             nowPlayingListener?.invoke(update)
+            com.shilapi.xcertplay.hud.ToyotaMeterSong.onNowPlaying(update)
             if (playingChanged) {
                 val recent = lastMediaCommand?.takeIf { it.session === activeSession }
                 audioControlLog("phonePlaying=${update.playing} previousPlaying=${!update.playing} " +
@@ -1852,12 +1901,14 @@ class CarPlayController(
                 awaitBootCompletedIfNeeded(generation)
                 completeWirelessBootTask(generation)
                 wirelessEvidence(generation, "CONNECTION_FLOW_STARTED")
+                val rootStartedAt = SystemClock.elapsedRealtime()
                 modules.ensure(WirelessModule.ROOT, maxAttempts = 1) {
                     com.shilapi.xcertplay.pioneer.PioneerRootSession.ready(appContext) {
                         !isStaleWirelessRun(generation)
                     }
                     bindVpn()
                 }
+                connectionDiagnostic("WIRELESS_SEGMENT name=root_ready durMs=${SystemClock.elapsedRealtime() - rootStartedAt}")
             }
             val listenerIdentity = AirPlayListenerIdentity(generation)
             val sessionRetryCount = java.util.concurrent.atomic.AtomicInteger()
@@ -1937,40 +1988,87 @@ class CarPlayController(
                     pausedByDiPlay = BydBluetoothSuspend.isSuspendedByUs(appContext),
                 )?.let { throw BluetoothRadioCheck.failure(it) }
             }
-            val hotspotInfo = if (pioneerVehicleWireless) {
-                val retryDeadline = SystemClock.elapsedRealtime() + WIRELESS_AP_RETRY_BUDGET_MILLIS
-                modules.ensure(
-                    WirelessModule.AP,
-                    maxAttempts = 2,
-                    reset = ::resetWirelessApModule,
-                    shouldRetry = { it.isRetryableWirelessFailure() },
-                ) { startWirelessHotspot(generation, retryDeadline) }
-            } else {
-                startWirelessHotspot(generation)
+            // The Bluetooth bootstrap does not need the hotspot yet: run it in parallel
+            // with the vehicle AP start, then hand the SSID over through the latch.
+            val bluetoothSsidLatch = CountDownLatch(1)
+            val bluetoothSsid = AtomicReference<String>()
+            val bluetoothError = AtomicReference<Throwable?>()
+            val bluetoothResult = AtomicReference<PioneerBluetoothBootstrap?>()
+            val bluetoothThread = if (pioneerVehicleWireless) Thread({
+                try {
+                    bluetoothResult.set(
+                        modules.ensure(
+                            WirelessModule.BLUETOOTH,
+                            maxAttempts = 3,
+                            delayMillis = 800,
+                            reset = ::resetPioneerBluetoothModule,
+                            shouldRetry = { it.isRetryableWirelessFailure() },
+                        ) {
+                            awaitPioneerBluetooth(generation, pioneerWirelessCancelled)
+                            rebuildPioneerBluetoothBootstrap(
+                                generation,
+                                ssid = {
+                                    val ssidDeadline = SystemClock.elapsedRealtime() + 150_000
+                                    while (!bluetoothSsidLatch.await(200, TimeUnit.MILLISECONDS)) {
+                                        if (pioneerWirelessCancelled.get() ||
+                                            SystemClock.elapsedRealtime() >= ssidDeadline) break
+                                    }
+                                    bluetoothSsid.get()
+                                        ?: throw IOException("Hotspot failed before Bluetooth identification")
+                                },
+                                previous = null,
+                                cancelled = pioneerWirelessCancelled,
+                            )
+                        },
+                    )
+                } catch (failure: Throwable) {
+                    bluetoothError.set(failure)
+                }
+            }, "pioneer-bluetooth-parallel").apply { isDaemon = true; start() } else null
+            val parallelStartedAt = SystemClock.elapsedRealtime()
+            val hotspotInfo = try {
+                if (pioneerVehicleWireless) {
+                    val retryDeadline = SystemClock.elapsedRealtime() + WIRELESS_AP_RETRY_BUDGET_MILLIS
+                    modules.ensure(
+                        WirelessModule.AP,
+                        maxAttempts = 2,
+                        reset = ::resetWirelessApModule,
+                        shouldRetry = { it.isRetryableWirelessFailure() && bluetoothError.get() == null },
+                    ) { startWirelessHotspot(generation, retryDeadline) }
+                } else {
+                    startWirelessHotspot(generation)
+                }
+            } catch (failure: Throwable) {
+                // Release the parallel Bluetooth thread even when the AP never comes up; with no SSID
+                // it fails fast instead of waiting out the full latch timeout.
+                bluetoothSsidLatch.countDown()
+                throw failure
             }
+            bluetoothSsid.set(hotspotInfo.ssid)
+            bluetoothSsidLatch.countDown()
             if (pioneerVehicleWireless) {
                 wirelessEvidence(generation, "HOTSPOT_READY")
             }
             if (isStaleWirelessRun(generation)) {
+                pioneerWirelessCancelled.set(true)
+                bluetoothSsidLatch.countDown()
+                bluetoothThread?.join(5_000)
                 return
             }
             vehicleWirelessStep(ConnectionStep.NETWORK,generation)
-            if (pioneerVehicleWireless) {
-                serialPioneerBluetooth = modules.ensure(
-                    WirelessModule.BLUETOOTH,
-                    maxAttempts = 3,
-                    delayMillis = 200,
-                    reset = ::resetPioneerBluetoothModule,
-                    shouldRetry = { it.isRetryableWirelessFailure() },
-                ) {
-                    awaitPioneerBluetooth(generation, pioneerWirelessCancelled)
-                    rebuildPioneerBluetoothBootstrap(
-                        generation,
-                        hotspotInfo.ssid,
-                        previous = null,
-                        cancelled = pioneerWirelessCancelled,
+            if (bluetoothThread != null) {
+                bluetoothThread.join(180_000)
+                if (!bluetoothThread.isAlive) {
+                    connectionDiagnostic(
+                        "WIRELESS_SEGMENT name=ap_bt_parallel durMs=${SystemClock.elapsedRealtime() - parallelStartedAt} " +
+                            "result=${if (bluetoothError.get() != null) "failed" else "ready"}",
                     )
                 }
+                bluetoothError.get()?.let { throw it }
+                if (bluetoothThread.isAlive) {
+                    throw IOException("Bluetooth bootstrap did not finish within 180s")
+                }
+                serialPioneerBluetooth = bluetoothResult.get()
             }
             pauseWifiScans(hotspotInfo.backend)
             val startedHotspot = hotspot
@@ -2085,7 +2183,7 @@ class CarPlayController(
             var servedAddresses: List<InetAddress> = listOf(hostAddress)
             synchronized(wirelessResourceLock) {
                 if (isStaleWirelessRun(generation)) return
-                startedHotspot?.validateReady()
+                startedHotspot?.validateReadyLight()
                 when (
                     val result = service.attachWireless(
                         bindAddress = hostAddress,
@@ -2153,7 +2251,7 @@ class CarPlayController(
                 if (isStaleWirelessRun(generation)) return
                 bonjour = bonjourClient
                 val validateStarted = System.nanoTime()
-                startedHotspot?.validateReady()
+                startedHotspot?.validateReadyLight()
                 connectionDiagnostic("hotspot validateReady elapsedMs=${elapsedMillis(validateStarted)}")
                 val bonjourStarted = System.nanoTime()
                 bonjourClient.start()
@@ -2293,7 +2391,7 @@ class CarPlayController(
                 "wireless Bluetooth iAP2 bootstrap starting " +
                     "location=false vehicleStatus=false",
             )
-            startedHotspot?.validateReady()
+            startedHotspot?.validateReadyLight()
             var activePreparedBluetooth = preparedBluetooth
             var controlClient = activePreparedBluetooth?.client ?: Iap2WirelessControlClient(
                 session = channel,
@@ -2319,7 +2417,7 @@ class CarPlayController(
                 )
                 val rebuilt = rebuildPioneerBluetoothBootstrap(
                     generation,
-                    hotspotInfo.ssid,
+                    { hotspotInfo.ssid },
                     previous = activePreparedBluetooth,
                     cancelled = pioneerWirelessCancelled,
                 )
@@ -2378,7 +2476,7 @@ class CarPlayController(
                     modules.markFailed(WirelessModule.BLUETOOTH)
                     val rebuilt = rebuildPioneerBluetoothBootstrap(
                         generation,
-                        hotspotInfo.ssid,
+                        { hotspotInfo.ssid },
                         previous = activePreparedBluetooth,
                         cancelled = pioneerWirelessCancelled,
                     )
@@ -2505,7 +2603,7 @@ class CarPlayController(
 
     private fun rebuildPioneerBluetoothBootstrap(
         generation: Int,
-        ssid: String,
+        ssid: () -> String,
         previous: PioneerBluetoothBootstrap?,
         cancelled: AtomicBoolean,
     ): PioneerBluetoothBootstrap {
@@ -2520,7 +2618,7 @@ class CarPlayController(
             }
             SystemClock.sleep(200)
         }
-        return preparePioneerBluetooth(generation, cancelled) { ssid }
+        return preparePioneerBluetooth(generation, cancelled, ssid)
     }
 
     private fun preparePioneerBluetooth(
@@ -3553,6 +3651,12 @@ class CarPlayController(
                 detaches = usbIphoneDetaches.incrementAndGet(),
             ),
         )
+        if (closed || pioneerVehicleWireless || activeSession == null ||
+            !com.shilapi.xcertplay.vehicle.adapters.pioneer.wireless.PioneerVehicleWireless.supported()) {
+            return
+        }
+        connectionDiagnostic("USB unplug from live wired session; prewarming vehicle AP for switch")
+        com.shilapi.xcertplay.vehicle.adapters.pioneer.wireless.PioneerHotspotRetention.prewarmForSwitch(appContext)
     }
 
     private fun scheduleAvailabilityPoll(phase: Phase, check: () -> Unit) {

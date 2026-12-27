@@ -10,6 +10,7 @@ import com.shilapi.xcertplay.DiPlayPalette
 import com.shilapi.xcertplay.appDialogBuilder
 import com.shilapi.xcertplay.host.R
 import com.shilapi.xcertplay.hud.CamryHudAdvance
+import com.shilapi.xcertplay.hud.CamryHudGuidanceMode
 import com.shilapi.xcertplay.hud.CamryHudConfig
 import com.shilapi.xcertplay.hud.CamryHudSettings
 import com.shilapi.xcertplay.hud.CamryHudStrategy
@@ -65,6 +66,15 @@ internal object CamryHudSettingsSection {
                 setText(R.string.settings_camry_hud_experience_note); textSize = 14f
                 setTextColor(palette.warning)
             }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = theme.dp(context, BLOCK_GAP_DP) })
+            choice(R.string.settings_camry_hud_guidance_mode, listOf(
+                text(R.string.settings_camry_hud_guidance_tbt),
+                text(R.string.settings_camry_hud_guidance_arrow),
+            ), config.guidanceMode.ordinal) {
+                CamryHudSettings.save(context, CamryHudSettings.load(context).copy(
+                    guidanceMode = CamryHudGuidanceMode.entries[it],
+                ))
+            }
+            note(details, R.string.settings_camry_hud_guidance_hint)
             choice(R.string.settings_camry_hud_strategy, listOf(text(R.string.settings_camry_hud_fixed),
                 text(R.string.settings_camry_hud_by_turn), text(R.string.settings_camry_hud_adaptive)), config.strategy.ordinal) {
                 CamryHudSettings.save(context, CamryHudSettings.load(context).copy(strategy = CamryHudStrategy.entries[it]))

@@ -1,19 +1,69 @@
-# 先锋方向盘切歌输入
+# 先锋方向盘按键输入
 
-适用：已识别并开启先锋适配的凯美瑞车机，需要安装兼容的爱趣听隔离保护服务。
+适用：已识别并开启先锋适配（凯美瑞适配）的车机。CarPlay 会话连接后，DiPlay 注册先锋系统 `key_manager` 按键服务并接管方向盘的电话、Siri、播放控制和上下曲按键；`WheelKeyService`（如已启用无障碍服务）收到同样的键码时也进入同一个分发器，避免双触发。爱趣听 companion 的媒体控制转发在先锋路径下停用。
 
-0.5.1 恢复 0.4.0 的爱趣听方控中转处理，DiPlay 不再注册自己的 PAL 方向盘监听：
+## 按键映射
+
+| 功能 | 键码 | 触发条件 | CarPlay 动作 | 提示音档位 |
+|---|---|---|---|---|
+| 电话 | `561` | 仅 ACTION_UP；按住 `<500ms` / `≥500ms` | `answerCall()` / `endCall()` | 4 / 5 |
+| Siri | `231`、`570` | DOWN 且 `repeatCount == 0` | `requestSiri()` | 4 |
+| 下一曲 | `87`、`554` | DOWN 且 `repeatCount == 0` | NEXT（4） | 4 |
+| 上一曲 | `88`、`555` | DOWN 且 `repeatCount == 0` | PREVIOUS（5） | 5 |
+| 播放/暂停 | `85`、`79`、`567` | DOWN 且 `repeatCount == 0` | PLAY_PAUSE（3） | 4 |
+| 媒体动作 1 | `126` | DOWN 且 `repeatCount == 0` | PLAY（1） | 4 |
+| 媒体动作 2 | `127` | DOWN 且 `repeatCount == 0` | PAUSE（2） | 4 |
+
+- 电话键：DOWN 吞掉，不执行；只在 UP 时按 `eventTime - downTime` 计算按住时长，`<500ms` 走接听，`≥500ms` 走挂断。重复 DOWN 不重复触发。
+- 其它键：只有 DOWN 且 `repeatCount == 0` 才执行；repeat 和 UP 不重复发送。
+- 同一物理按下如果同时从 `key_manager` 和无障碍两个入口到达（相同 `downTime`），只执行一次。
+- 只有当前 CarPlay 会话有效时才处理；无会话或旧会话的事件不发送。
+- 如果 `WheelKeyService` 的摇杆/按键学习/自定义 Siri 或播放键重映射正在使用同一按键，优先保留 `WheelKeyService` 的原有行为。
+
+## 链路
 
 ```text
-方向盘 → 爱趣听 PAL 监听 → 隔离保护服务 Binder code 2（命令 + 事件签名）
-  → QQMusicPlaybackGuardClient → VehicleMediaRuntime 会话校验
-  → CarPlayController → iPhone media command
+key_manager 回调 ─┐
+                   ├→ PioneerWheelKeys → CarPlayController（按会话校验） → iPhone
+WheelKeyService ──┘
 ```
 
-Binder code 2 的命令值 4 为下一曲，5 为上一曲。沿用 0.4.0 的事件签名去重：2 秒内相同签名只执行一次，最多保留 64 条。重复事件仍返回已处理，避免爱趣听回退为原生播放操作。无活动 CarPlay 会话、旧会话或已关闭的客户端不发送命令。
+`PioneerDirectSteering` 负责按 CarPlay 会话注册/注销 `key_manager`（注册事务 1、注册参数 5、注销事务 2；监听接口 `jp.pioneer.ceam.KeyManager.IKeyManagerListener`），并把原始 `KeyEvent` 交给 `PioneerWheelKeys`。如果注册时 `key_manager` 尚未就绪、注册失败或服务死亡，会在当前 CarPlay 会话内每 250ms 重试，直到注册成功、会话切换或关闭；避免首次进 CarPlay 方控失效后必须重连才恢复。分发到 `CarPlayController` 的接口都带会话校验：
 
-Binder code 1 继续处理爱趣听界面的显式播放控制。播放保护、仪表媒体信息同步和播放/暂停转发设置保持现有逻辑。DiPlay 的 PAL SDK 仅用于麦克风诊断，不订阅物理方向盘按键；切歌不依赖 DiPlay 的 PAL SDK 是否加载成功。
+- `sendMediaButton(index, "vehicle_key_manager", expectedSession)`
+- `requestSiri(expectedSession)`
+- `answerCall(expectedSession)` / `endCall(expectedSession)`
 
-通过 `diplay_debug.py --adb status` 查看 `steeringWheel.policy=COMPANION_RELAY`。适配日志 `companion command=NEXT/PREVIOUS bridgeCode=2 duplicate=false` 表示收到新的中转命令，`duplicate=true` 表示重复事件已确认但不再执行。控制器日志 `source=vehicle_companion` 用于继续追踪手机发送链路。
+参考实现 v72 在启动页、无障碍服务连接/轮询、会话服务和 CarPlay 界面创建等多处调用全局 `ensure()` 来兜底注册；本实现按 CarPlay 会话注册并在会话内重试，因此不需要这些全局落点，也不会在没有 CarPlay 会话时抢按键。
 
-验收时连接 CarPlay，分别短按上一曲和下一曲，并核对 iPhone NowPlaying 变化；同一事件重复送达不得多切一首。断开 CarPlay 后不得向旧手机会话发送命令。注册成功或命令入队不等于物理按键已完成实车验收。
+## 提示音
+
+`PioneerBeepClient` 反射 `ServiceManager.checkService("VoicePlaybackService")`，使用 descriptor `voiceplaybackservice` 和 `transact(27)`：
+
+- `play(4)` → 类型 2（短按电话、Siri、播放/暂停、媒体动作 1/2、下一曲）
+- `play(5)` → 类型 1（长按电话挂断、上一曲）
+
+提示音在后台线程发送，服务不可用或事务失败只记录 warning，不影响按键动作本身。
+
+## 与爱趣听 companion 的关系
+
+- 先锋路径下，爱趣听 companion Binder code 1/2 的 PLAY、PAUSE、NEXT、PREVIOUS 一律只确认收到，不再转发给手机，也不再回退到旧控制链路；旧转发代码仍保留在仓库中，但运行时不启用。
+- `key_manager` 不可用、注册失败或会话断开时不会回退到爱趣听中转；`steeringWheel.state=failed` 表示直连不可用，需重新连接 CarPlay 或排查原车按键服务。
+- 爱趣听 companion 的播放保护和歌曲/播放状态同步仍然保留。
+- 系统 MediaSession 的 PLAY/PAUSE/PLAY_PAUSE 仍通过 `CarPlayMediaButton` 的独立媒体回调处理；本页的显式 PLAY/PAUSE（126/127）只用于先锋按键路由。
+- 方向盘音量键仍由原车处理；本次没有合入“按声音通道路由音量”。
+
+## 诊断
+
+`steeringWheel.policy=DIRECT_KEY_MANAGER`，`state` 为 idle/registering/registered/stopped/failed/closed，`commands` 为已接受的先锋按键动作数，`error` 为失败原因。日志 `Vehicle: direct wheel state=...` 表示 key_manager 注册状态；`accepted=false` 或 `state=failed` 表示原车按键服务不可用或当前会话已失效，此时没有 companion 回退，需要重新连接 CarPlay 重试。
+
+## 验收
+
+后续统一实车验证时检查：
+
+- 电话：来电短按接听、长按拒接，通话中按键挂断；无通话时行为符合预期；确认接听/挂断方向是否与 `answerCall`/`endCall` 命名一致。
+- Siri：短按唤起 Siri，长按不重复。
+- 播放/暂停、媒体动作 1/2、上下曲：按下只触发一次，长按/松开不重复；不受 `WheelKeyService` / MediaSession 双触发影响。
+- 提示音：短按/长按档位正确；服务缺失时不影响按键。
+- 断开/重连：旧会话事件不作用于新会话；`key_manager` 注册失败时不回退爱趣听。
+- 与 `WheelKeyService` 的摇杆/缩放/按键学习共存。

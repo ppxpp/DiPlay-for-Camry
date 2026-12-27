@@ -29,10 +29,12 @@ internal class PioneerBluetoothSnapshot(private val log: (String) -> Unit = {},
                     }
                     budget()
                     val profiles = reader.read(80, handle) { reply -> check(reply.dataAvail() == 4); reply.readInt() }
+                    val configured = reader.read(81, handle) { reply -> check(reply.dataAvail() == 4); reply.readInt() }
                     check(connected != null && profiles != null)
                     val selected = PioneerBlueforceNative.sameAddress(address, target.orEmpty())
                     seenTarget = seenTarget || selected
                     appendLine("device=${index + 1} selected=$selected deviceConnected=$connected connectedProfiles=$profiles " +
+                        "configuredProfiles=$configured appleSerial=${configured?.let { PioneerAppleSerialProfilePolicy.hasAppleSerial(it) }} " +
                         "profileReady=${connected != null && profiles != null && ready(connected, profiles)}")
                 }
                 appendLine("targetPresent=$seenTarget status=complete")
@@ -108,7 +110,19 @@ internal class PioneerBluetoothSnapshot(private val log: (String) -> Unit = {},
     }
 
     fun phones(): List<PioneerVehicleWireless.Phone> = devices().map {
-        PioneerVehicleWireless.Phone(string(75,it.handle).orEmpty().ifBlank { "iPhone" },it.address)
+        val connected=read(65,it.handle) { reply ->
+            check(reply.dataAvail()==4) { "先锋蓝牙连接状态回复不完整" }
+            reply.readInt()==1
+        } ?: false
+        val profiles=read(80,it.handle) { reply ->
+            check(reply.dataAvail()==4) { "先锋蓝牙已连接配置回复不完整" }
+            reply.readInt()
+        } ?: 0
+        PioneerVehicleWireless.Phone(
+            string(75,it.handle).orEmpty().ifBlank { "iPhone" },
+            it.address,
+            ready(connected,profiles),
+        )
     }
 
     fun connectedAddress(target: String?): String? {

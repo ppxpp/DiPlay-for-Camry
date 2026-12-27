@@ -18,7 +18,7 @@ CarPlay iAP2 导航消息 0x5201 / 0x5202
 仅在已识别且开启先锋适配的设备上启用，不新增设置，独立于 VPN/lwIP 数据通道。工作线程使用现有有界导航输出队列，主连接链路不等待 Meter SDK。
 
 - 相同方向、距离和道路的输出去重。
-- 当前生产引导使用 `TBT(2)`，恢复此前实车能显示的路径；`ARROWGUIDE(1)` 版本已有实车“不显示”的反馈，不能将 SDK 接受视为显示通过。
+- 默认生产引导使用 `TBT(2)`，恢复此前实车能显示的路径；设置页新增“普通箭头”（`ARROWGUIDE(1)`，实验性）选项，但该版本此前有实车“不显示”的反馈，不能将 SDK 接受视为显示通过。
 - 高德原车地图即使没有导航，也会经 TPS 定期写入 `NOTINGUIDE`，与 CarPlay 输出交替并覆盖引导。生产桥接通过 `PioneerHudMapOwnership` 在首次有效指引前检查原车来源和 TPS 实时导航状态：仅在高德明确未导航时暂停其进程；状态未知或正在导航则不接管。已停止的高德可直接取得输出；不禁用软件，用户仍可从原车入口正常打开。原车地图重新打开或来源切换时，DiPlay 本会话让出 HUD，清理与清理重试也不得覆盖新所有者。此策略不停止 TPS、音频和方向盘服务；尚未适配腾讯来源的自动接管。
 - 通过原车 SDK `MeterServiceListener.OnNotifySetNaviInfo` 接收导航刷新请求。监听器按进程注册一次并保留强引用；注册失败每 5 秒重试，错误进入诊断状态。回调只合并请求，由现有 Meter worker 补发仍有效的当前帧，最小发送间隔 500ms；数据更新也可满足待处理刷新请求。停止、清理与实验页接管后不补发旧路线。此机制已接入，实际车机回调及对闪烁的影响仍待实测。
 - 诊断新增 `meterListenerRegistered`、`meterListenerError`、`meterRefreshRequests`、`meterRefreshSends` 与 `meterRefreshPending`，区分监听注册、收到请求和实际补发。
@@ -27,7 +27,7 @@ CarPlay iAP2 导航消息 0x5201 / 0x5202
 - 已识别且启用先锋适配的 App 打开时，在原车输出所有权允许的条件下清屏，不依赖手机重连。停止失败最多尝试 5 次（首次立即，其余约每 500ms 一次），独立于已关闭的导航帧队列；耗尽后保留 `clearPending` 与错误，不宣称清除成功。驻车后可用 RECOVER 重试。强制杀进程仍不能保证退出回调执行。
 - 实验页首次发送 Meter 时暂停生产输出，导航帧继续更新缓存。CLEAR 或页面销毁在同一 Meter worker 中清理、释放所有权，再恢复仍有效的真实指引。
 - 未知转向不猜测，清除当前输出。
-- 未实现环岛出口编号。原车高德的竞争按上述所有权规则处理；腾讯来源暂不接管。
+- 环岛出口编号已按 `MeterServiceController` 的 `ISLAND_IN_1..9` / `ISLAND_IN_AUTONAVI` 和反向环岛常量加入方向映射，仍待实车验收。原车高德的竞争按上述所有权规则处理；腾讯来源暂不接管。
 
 关键代码：
 
@@ -41,18 +41,21 @@ CarPlay iAP2 导航消息 0x5201 / 0x5202
 
 ## 转向映射
 
-| CarPlay 转向类别 | Meter 常量后缀 |
-| --- | --- |
-| 左转 / 急左转 | `LEFT` |
-| 右转 / 急右转 | `RIGHT` |
-| 斜左 / 斜右 | `LEFT_FRONT_AUTONAVI` / `RIGHT_FRONT_AUTONAVI` |
-| 直行 | `FRONT` |
-| 掉头 | `BACK` |
-| 终点 | `DEST_AUTONAVI` |
-| 环岛进入 | `ISLAND_IN_AUTONAVI` |
-| 环岛退出 | `ISLAND_OUT_AUTONAVI` |
+`PioneerDirectionCodes` 按当前车机地图来源选择 `MeterServiceController` 的腾讯码表或高德 `1000` 系列码表，并解析 `0x5202` 的出口角度 (`TLV 11`) 与 junction 类型 (`TLV 9`)。映射覆盖左/右转、急转、斜转、分叉、掉头左右、环岛进入/退出与 `ISLAND_IN_1..9` 出口编号、终点、角度型转向等；未知转向仍清空而不是猜测。常用类别：
 
-常量前缀均为 `METER_GUIDE_DIRECTION_`。这不是所有复杂岔路的逐项实车验收；生产映射仍须用真实 CarPlay 导航数据验证。
+| CarPlay 转向类别 | Meter 常量示例（腾讯 / 高德） |
+| --- | --- |
+| 左转 | `LEFT` / `LEFT_AUTONAVI` |
+| 右转 | `RIGHT` / `RIGHT_AUTONAVI` |
+| 斜左 / 斜右 | `LEFT_FRONT_1` / `LEFT_FRONT_AUTONAVI`；`RIGHT_FRONT_1` / `RIGHT_FRONT_AUTONAVI` |
+| 分叉左 / 分叉右 | `2BRANCH_LEFT` / `2BRANCH_RIGHT`；或按角度返回 `3BRANCH_*` / `4BRANCH_*` |
+| 掉头 | `BACK` / `RIGHT_BACK` / `LEFT_UTURN_AUTONAVI` / `RIGHT_UTURN_AUTONAVI` |
+| 直行 | `FRONT` / `FRONT_AUTONAVI` |
+| 终点 | `DEST_1` / `DEST_AUTONAVI` |
+| 环岛进入 / 出口编号 | `ISLAND_IN_1..9` / `ISLAND_IN_AUTONAVI`、`ISLAND_IN_REV_AUTONAVI` |
+| 环岛退出 | `ISLAND_OUT_AUTONAVI` / `ISLAND_OUT_REV_AUTONAVI` |
+
+常量前缀均为 `METER_GUIDE_DIRECTION_`。这不是所有复杂岔路的逐项实车验收；基础方向映射有实车证据，新增的角度/环岛编号/高德码表分支仍须用真实 CarPlay 导航数据验证。
 
 ## 已有实车证据及边界
 

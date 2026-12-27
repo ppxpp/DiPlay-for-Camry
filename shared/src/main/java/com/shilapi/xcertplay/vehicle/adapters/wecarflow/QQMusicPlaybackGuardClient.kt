@@ -21,6 +21,8 @@ internal class QQMusicPlaybackGuardClient(
     private val onLost: () -> Unit,
     private val onCommand: (MediaCommand) -> Boolean,
     private val onAvailable: () -> Unit,
+    /** When true, legacy companion controls are acknowledged but not forwarded (direct key_manager active). */
+    private val suppressControl: () -> Boolean = { false },
 ) : LocalPlaybackGuardClient {
     private val context = context.applicationContext
     // A remote Binder can outlive unbind/release. It must not retain the old host callbacks.
@@ -40,12 +42,17 @@ internal class QQMusicPlaybackGuardClient(
                 val signature = data.readString().orEmpty()
                 !com.shilapi.xcertplay.vehicle.adapters.pioneer.PalSteeringWheelInputAdapter.acceptBridgeEvent(signature)
             } else false
-            val client = owner.get()
-            if (client != null && !client.closed && command != null) {
-                client.report("Audio playback: companion command=$command bridgeCode=$code duplicate=$duplicate")
+            val client = owner.get()?.takeIf { !it.closed }
+            val suppressed = client != null && command != null && client.suppressControl()
+            if (client != null && command != null) {
+                client.report("Audio playback: companion command=$command bridgeCode=$code " +
+                    if (suppressed) "ignored; policy=DIRECT_KEY_MANAGER" else "duplicate=$duplicate")
             }
-            val accepted = client != null && !client.closed && command != null &&
-                (duplicate || client.onCommand(command))
+            val accepted = when {
+                client == null || command == null -> false
+                suppressed -> true
+                else -> duplicate || client.onCommand(command)
+            }
             reply?.writeNoException()
             reply?.writeInt(if (accepted) 1 else 0)
             return true

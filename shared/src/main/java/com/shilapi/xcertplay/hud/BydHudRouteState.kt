@@ -22,6 +22,12 @@ internal data class BydAppleManeuver(
     val remainingSeconds: Long? = null,
     val remainingMeters: Long? = null,
     val arrivalEpochSeconds: Long? = null,
+    /** Junction/roundabout shape from 0x5202 TLV 9. */
+    val junctionType: Int = 0,
+    /** True when TLV 11 supplied a usable exit angle. */
+    val hasAngle: Boolean = false,
+    /** Signed exit angle in degrees from 0x5202 TLV 11. */
+    val exitAngle: Int = 0,
 )
 
 internal enum class BydHudRouteChange {
@@ -46,7 +52,15 @@ internal class BydHudRouteState(
     private val noRouteHideNs: Long = NO_ROUTE_HIDE_NS,
     private val wallMillis: () -> Long = System::currentTimeMillis,
 ) {
-    private data class Maneuver(val type: Int, val drivingSide: Int, val afterRoad: String)
+    private data class Maneuver(
+        val type: Int,
+        val drivingSide: Int,
+        val afterRoad: String,
+        val routeRoad: String = "",
+        val junctionType: Int = 0,
+        val hasAngle: Boolean = false,
+        val exitAngle: Int = 0,
+    )
 
     private val maneuvers = mutableMapOf<Int, Maneuver>()
     private var routeActive = false
@@ -107,8 +121,16 @@ internal class BydHudRouteState(
     fun currentApple(): BydAppleManeuver? {
         val maneuver = activeManeuver() ?: return null
         return BydAppleManeuver(
-            distanceMeters, maneuver.type, maneuver.drivingSide,
-            roadFor(maneuver), remainingSeconds, remainingMeters, arrivalEpochSeconds,
+            distanceMeters = distanceMeters,
+            type = maneuver.type,
+            drivingSide = maneuver.drivingSide,
+            road = roadFor(maneuver),
+            remainingSeconds = remainingSeconds,
+            remainingMeters = remainingMeters,
+            arrivalEpochSeconds = arrivalEpochSeconds,
+            junctionType = maneuver.junctionType,
+            hasAngle = maneuver.hasAngle,
+            exitAngle = maneuver.exitAngle,
         )
     }
 
@@ -152,7 +174,8 @@ internal class BydHudRouteState(
     }
 
     // The road the driver turns onto is what the next instruction is about; fall back to the current one.
-    private fun roadFor(maneuver: Maneuver): String = maneuver.afterRoad.ifEmpty { currentRoad }
+    private fun roadFor(maneuver: Maneuver): String =
+        maneuver.afterRoad.ifEmpty { maneuver.routeRoad.ifEmpty { currentRoad } }
 
     private fun parseRouteUpdate(data: ByteArray): BydHudRouteChange {
         // A teardown NoRouteSet is not fresh guidance. Do not let repeated teardown frames
@@ -221,17 +244,51 @@ internal class BydHudRouteState(
     private fun parseManeuverUpdate(data: ByteArray): BydHudRouteChange {
         var index: Int? = null
         var type: Int? = null
-        var drivingSide = 0
-        var afterRoad = ""
+        var drivingSide: Int? = null
+        var afterRoad: String? = null
+        var routeRoad: String? = null
+        var junctionType: Int? = null
+        var hasAngle = false
+        var exitAngle: Int? = null
         forEachTlv(data) { id, value, valueLength ->
             when {
                 id == 0x01 && valueLength >= 2 -> index = u16(data, value)
+                id == 0x02 -> routeRoad = utf8(data, value, valueLength)
                 id == 0x03 && valueLength >= 1 -> type = data[value].toInt() and 0xff
                 id == 0x04 -> afterRoad = utf8(data, value, valueLength)
                 id == 0x08 && valueLength >= 1 -> drivingSide = data[value].toInt() and 0xff
+                id == 0x09 && valueLength >= 1 -> junctionType = data[value].toInt() and 0xff
+                id == 0x0b && valueLength >= 2 -> {
+                    hasAngle = true
+                    exitAngle = u16(data, value).toShort().toInt()
+                }
             }
         }
-        if (index != null && type != null) maneuvers[index!!] = Maneuver(type!!, drivingSide, afterRoad)
+        val maneuverId = index
+        val changedType = type
+        val existing = maneuverId?.let { maneuvers[it] }
+        if (maneuverId != null && changedType != null) {
+            maneuvers[maneuverId] = Maneuver(
+                type = changedType,
+                drivingSide = drivingSide ?: existing?.drivingSide ?: 0,
+                afterRoad = afterRoad ?: existing?.afterRoad ?: "",
+                routeRoad = routeRoad ?: existing?.routeRoad ?: "",
+                junctionType = junctionType ?: existing?.junctionType ?: 0,
+                hasAngle = hasAngle || existing?.hasAngle == true,
+                exitAngle = exitAngle ?: existing?.exitAngle ?: 0,
+            )
+        } else if (maneuverId != null && existing != null &&
+            (afterRoad != null || routeRoad != null || junctionType != null || exitAngle != null || drivingSide != null)) {
+            // A later 0x5202 may correct fields without repeating the maneuver type; merge like the typed branch.
+            maneuvers[maneuverId] = existing.copy(
+                drivingSide = drivingSide ?: existing.drivingSide,
+                afterRoad = afterRoad ?: existing.afterRoad,
+                routeRoad = routeRoad ?: existing.routeRoad,
+                junctionType = junctionType ?: existing.junctionType,
+                hasAngle = hasAngle || existing.hasAngle,
+                exitAngle = exitAngle ?: existing.exitAngle,
+            )
+        }
         return if (current() != null) BydHudRouteChange.GUIDANCE else BydHudRouteChange.NONE
     }
 

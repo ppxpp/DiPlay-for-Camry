@@ -3,6 +3,7 @@ package com.shilapi.xcertplay.hud
 import java.io.ByteArrayOutputStream
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class BydHudRouteStateTest {
@@ -218,6 +219,52 @@ class BydHudRouteStateTest {
         state.accept(BydHudRouteState.ROUTE_GUIDANCE_MANEUVER_UPDATE, tlvs(tlv(0x01, 0, 0), tlv(0x03, 1)))
         state.accept(BydHudRouteState.ROUTE_GUIDANCE_UPDATE, tlvs(tlv(0x01, 1), tlv(0x0d, 0, 0)))
         assertNull(state.current()!!.remainingAtMillis)
+    }
+
+    @Test
+    fun `carries junction type and signed exit angle`() {
+        val state = BydHudRouteState()
+        state.accept(
+            BydHudRouteState.ROUTE_GUIDANCE_MANEUVER_UPDATE,
+            tlvs(tlv(0x01, 0, 0), tlv(0x03, 28), tlv(0x08, 0), tlv(0x09, 1), tlv(0x0b, 0xff, 0xec)),
+        )
+        state.accept(BydHudRouteState.ROUTE_GUIDANCE_UPDATE, tlvs(tlv(0x01, 1), tlv(0x0d, 0, 0)))
+
+        val apple = state.currentApple()!!
+        assertEquals(1, apple.junctionType)
+        assertTrue(apple.hasAngle)
+        assertEquals(-20, apple.exitAngle)
+    }
+
+    @Test
+    fun `falls back to the maneuver route road when the route road is absent`() {
+        val state = BydHudRouteState()
+        state.accept(
+            BydHudRouteState.ROUTE_GUIDANCE_MANEUVER_UPDATE,
+            tlvs(tlv(0x01, 0, 0), tlv(0x02, *utf8z("Route road")), tlv(0x03, 1)),
+        )
+        state.accept(BydHudRouteState.ROUTE_GUIDANCE_UPDATE, tlvs(tlv(0x01, 1), tlv(0x0d, 0, 0)))
+
+        assertEquals("Route road", state.currentApple()!!.road)
+    }
+
+    @Test
+    fun `road-only maneuver update preserves the previous maneuver`() {
+        val state = BydHudRouteState()
+        state.accept(
+            BydHudRouteState.ROUTE_GUIDANCE_MANEUVER_UPDATE,
+            tlvs(tlv(0x01, 0, 0), tlv(0x03, 4), tlv(0x08, 1), tlv(0x04, *utf8z("Old road"))),
+        )
+        state.accept(
+            BydHudRouteState.ROUTE_GUIDANCE_MANEUVER_UPDATE,
+            tlvs(tlv(0x01, 0, 0), tlv(0x04, *utf8z("New road"))),
+        )
+        state.accept(BydHudRouteState.ROUTE_GUIDANCE_UPDATE, tlvs(tlv(0x01, 1), tlv(0x0d, 0, 0)))
+
+        val apple = state.currentApple()!!
+        assertEquals(4, apple.type)
+        assertEquals(1, apple.drivingSide)
+        assertEquals("New road", apple.road)
     }
 
     @Test

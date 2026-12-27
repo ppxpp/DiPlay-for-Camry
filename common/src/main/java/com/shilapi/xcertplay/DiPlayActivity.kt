@@ -144,6 +144,7 @@ internal enum class SettingsCategory {
 internal enum class SettingsSection {
     CAMRY_ADAPTATION,
     CAMRY_HUD,
+    CAMRY_METER,
     CAMRY_APPLICATIONS,
     CARPLAY_CONTROLS,
     WHEEL_KEYS,
@@ -190,7 +191,12 @@ internal object SettingsInformationArchitecture {
             SettingsSection.WHEEL_KEYS,
             SettingsSection.CAR_BUTTON,
         ),
-        SettingsCategory.CAMRY to setOf(SettingsSection.CAMRY_ADAPTATION, SettingsSection.CAMRY_HUD, SettingsSection.CAMRY_APPLICATIONS),
+        SettingsCategory.CAMRY to setOf(
+            SettingsSection.CAMRY_ADAPTATION,
+            SettingsSection.CAMRY_HUD,
+            SettingsSection.CAMRY_METER,
+            SettingsSection.CAMRY_APPLICATIONS,
+        ),
         SettingsCategory.DIAGNOSTICS to setOf(SettingsSection.DIAGNOSTICS),
         SettingsCategory.ADVANCED to setOf(
             SettingsSection.CLUSTER_MAP,
@@ -499,6 +505,8 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
         rememberLaunchAppearance()
         languagePreferenceAtCreate = AppLocale.preference(this)
         com.shilapi.xcertplay.hud.BydNavigationOutputs.onAppOpened(applicationContext)
+        com.shilapi.xcertplay.hud.ToyotaMeterSong.init(applicationContext)
+        com.shilapi.xcertplay.hud.MeterPatch.init(applicationContext)
         // A previous run may have been killed while it held the cluster projection; hand it back
         // before showing anything, so the cluster is not left on DiPlay's last frame.
         GeelyClusterProjection.releaseStale(applicationContext)
@@ -555,6 +563,9 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
             }
             handler.post { connect(true, automatic = true, analyticsSource = "bluetooth_auto") }
         }
+        if (consumeUsbDetachWirelessIntent(intent)) {
+            handler.post { if (!carPlayAlreadyOpen()) connect(true, automatic = true, analyticsSource = "usb_detach_auto") }
+        }
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
                 if (page != "home") navigateBack()
@@ -610,12 +621,21 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
             }
             handler.post { connect(true, automatic = true, analyticsSource = "bluetooth_auto") }
         }
+        if (consumeUsbDetachWirelessIntent(intent)) {
+            handler.post { if (!carPlayAlreadyOpen()) connect(true, automatic = true, analyticsSource = "usb_detach_auto") }
+        }
     }
     private fun consumeBluetoothAutoConnectIntent(intent: Intent): Boolean {
         val requested = intent.getStringExtra(PhoneBluetoothReceiver.EXTRA_AUTO_CONNECT) == PhoneBluetoothReceiver.launchToken
         intent.removeExtra(PhoneBluetoothReceiver.EXTRA_AUTO_CONNECT)
         return requested && DiPlayPreferences.connectOnPhoneBluetooth(this) &&
             DiPlayPreferences.phoneAddress(this) != null && setupError == null &&
+            !CarPlayBackgroundSession.hasProjection()
+    }
+    private fun consumeUsbDetachWirelessIntent(intent: Intent): Boolean {
+        val requested = intent.getStringExtra(PhoneBluetoothReceiver.EXTRA_USB_DETACH_WIRELESS) == PhoneBluetoothReceiver.launchToken
+        intent.removeExtra(PhoneBluetoothReceiver.EXTRA_USB_DETACH_WIRELESS)
+        return requested && AirPlayPersistence.loadWirelessEnabled(this) && setupError == null &&
             !CarPlayBackgroundSession.hasProjection()
     }
     private fun disclaimerStyle() = DisclaimerStyle(
@@ -1497,6 +1517,7 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
         card.addView(homeButton(getString(R.string.choose_iphone), false) { choosePhone() }, matchButton(if (compact) CONTROL_GAP_DP else 16, if (compact) 46 else 56))
         disconnectButton = homeButton(getString(R.string.disconnect), false) {
             disconnectButton?.isEnabled = false
+            ManualDisconnectGate.mark()
             CarPlayBackgroundSession.stop { runOnUiThread { refreshStatus() } }
         }.apply { visibility = View.GONE }
         card.addView(disconnectButton, matchButton(if (compact) CONTROL_GAP_DP else 16, if (compact) 46 else 56))
@@ -2464,6 +2485,11 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
         filteredSection(content, SettingsSection.CAMRY_HUD,
             getString(R.string.settings_camry_hud_title), R.drawable.ic_dp_navigation) { card ->
             card.addView(com.shilapi.xcertplay.settings.CamryHudSettingsSection.create(this, palette,
+                indexText = { searchIndexSink?.add(it) }))
+        }
+        filteredSection(content, SettingsSection.CAMRY_METER,
+            getString(R.string.settings_camry_meter_title), R.drawable.ic_dp_media) { card ->
+            card.addView(com.shilapi.xcertplay.settings.CamryMeterSettingsSection.create(this, palette,
                 indexText = { searchIndexSink?.add(it) }))
         }
         filteredSection(content, SettingsSection.CAMRY_APPLICATIONS,
@@ -7547,6 +7573,11 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
             return
         }
         if (wireless && carHotspotOff()) { carHotspotOffDialog(analyticsSource); return }
+        if (wireless && automatic && !iphoneQuestionAnswered && !carPlayAlreadyOpen() &&
+            AirPlayPersistence.loadWirelessHotspotMode(this) == WirelessHotspotMode.PIONEER_VEHICLE &&
+            DiPlayPreferences.phoneAddress(this) != null) {
+            detectBootPhones(analyticsSource); return
+        }
         if (wireless && !iphoneQuestionAnswered && DiPlayPreferences.askWhichIphone(this) && !carPlayAlreadyOpen()) {
             // Runs before the single-iPhone chooser below, so a driver is asked at most once. A question
             // already on screen closes first: an iPhone may have joined Bluetooth since it appeared.
@@ -7722,7 +7753,9 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
             StartupPhonePicker.coveredAutomaticQuestion = false
             // As for Connect when DiPlay opens: not over the setup guide or a page DiPlay was opened on, and
             // not while CarPlay runs. If the switch was turned off meanwhile, nothing starts by itself.
-            if (DiPlayPreferences.askWhichIphone(this) && !carPlayAlreadyOpen() && setupError == null &&
+            if ((DiPlayPreferences.askWhichIphone(this) ||
+                    AirPlayPersistence.loadWirelessHotspotMode(this) == WirelessHotspotMode.PIONEER_VEHICLE) &&
+                !carPlayAlreadyOpen() && setupError == null &&
                 requestedPage(intent) == null && page != "setup") connect(true, automatic = true)
         }
     }
@@ -7820,7 +7853,196 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
         connect(true)
     }
 
+    private var switchingPhone: Boolean
+        get() = phoneSwitchInFlight.get()
+        set(value) { phoneSwitchInFlight.set(value) }
+    private var bootPhoneDetectionInFlight: Boolean
+        get() = bootPhoneDetectionFlag.get()
+        set(value) { bootPhoneDetectionFlag.set(value) }
+
+    /**
+     * Automatic wireless start on the vehicle-hotspot mode: the car's paired Bluetooth list decides
+     * which iPhone to use. The list is polled briefly so a phone that is still joining the car's
+     * Bluetooth after boot is not missed, then either one phone is picked automatically or the
+     * driver is asked.
+     */
+    private fun detectBootPhones(analyticsSource: String) {
+        if (switchingPhone || !bootPhoneDetectionFlag.compareAndSet(false, true)) return
+        pendingWirelessAnalyticsSource = analyticsSource
+        Thread({
+            try {
+                val deadline = android.os.SystemClock.elapsedRealtime() + 1_500
+                var phones: List<com.shilapi.xcertplay.vehicle.adapters.pioneer.wireless.PioneerVehicleWireless.Phone> = emptyList()
+                var candidates: List<StartupPhonePicker.BootCandidate> = emptyList()
+                while (true) {
+                    phones = runCatching {
+                        com.shilapi.xcertplay.vehicle.adapters.pioneer.wireless.PioneerVehicleWireless.phones()
+                    }.getOrNull().orEmpty()
+                    val aclSeen = DiPlayPreferences.aclSeenThisBoot(applicationContext)
+                    val androidConnected = pairedDevices().filter { it.second.connected }
+                        .map { it.second.address.lowercase(Locale.ROOT) }.toSet()
+                    candidates = phones.map { phone ->
+                        val present = phone.connected ||
+                            aclSeen.contains(phone.address.lowercase(Locale.ROOT)) ||
+                            androidConnected.contains(phone.address.lowercase(Locale.ROOT))
+                        StartupPhonePicker.BootCandidate(
+                            address = phone.address,
+                            name = phone.name.ifBlank { "iPhone" },
+                            present = present,
+                            connected = phone.connected,
+                        )
+                    }
+                    val lastConnected = DiPlayPreferences.lastConnectedPhoneAddress(applicationContext)
+                    val present = candidates.filter { it.present || it.connected }
+                    val stillSettling = present.size == 1 &&
+                        present.single().address.equals(lastConnected, true) &&
+                        candidates.size >= 2 &&
+                        android.os.SystemClock.elapsedRealtime() < deadline
+                    if (!stillSettling) break
+                    Thread.sleep(250)
+                }
+                val finalPhones = phones
+                val finalCandidates = candidates
+                runOnUiThread {
+                    bootPhoneDetectionInFlight = false
+                    if (isFinishing || isDestroyed || carPlayAlreadyOpen() ||
+                        CarPlayBackgroundSession.hasProjection()) return@runOnUiThread
+                    iphoneQuestionAnswered = true
+                    val lastConnected = DiPlayPreferences.lastConnectedPhoneAddress(this)
+                    when (val decision = StartupPhonePicker.decideBoot(finalCandidates, lastConnected)) {
+                        is StartupPhonePicker.BootDecision.Auto -> {
+                            val phone = finalPhones.firstOrNull {
+                                it.address.equals(decision.address, true)
+                            }
+                            if (phone == null) connect(true, automatic = true, analyticsSource = analyticsSource)
+                            else autoPickBootPhone(phone, analyticsSource)
+                        }
+                        is StartupPhonePicker.BootDecision.Ask -> {
+                            val matching = decision.choices.mapNotNull { choice ->
+                                finalPhones.firstOrNull { it.address == choice.address }
+                            }
+                            val fallback = matching.firstOrNull {
+                                it.address.equals(decision.fallbackAddress, true)
+                            }
+                            if (matching.size >= 2 && fallback != null) {
+                                showBootPhonePicker(matching, fallback, analyticsSource)
+                            } else {
+                                val pick = fallback ?: matching.firstOrNull()
+                                if (pick == null) connect(true, automatic = true, analyticsSource = analyticsSource)
+                                else autoPickBootPhone(pick, analyticsSource)
+                            }
+                        }
+                    }
+                }
+            } catch (failure: Throwable) {
+                bootPhoneDetectionInFlight = false
+                android.util.Log.w("DiPlayBootPhone", "boot phone detection failed", failure)
+            }
+        }, "pioneer-boot-phone-detect").apply { isDaemon = true; start() }
+    }
+
+    private fun autoPickBootPhone(
+        phone: com.shilapi.xcertplay.vehicle.adapters.pioneer.wireless.PioneerVehicleWireless.Phone,
+        analyticsSource: String,
+    ) {
+        if (carPlayAlreadyOpen() || CarPlayBackgroundSession.hasProjection()) return
+        if (phone.address.equals(DiPlayPreferences.phoneAddress(this), true)) {
+            connect(true, automatic = true, analyticsSource = analyticsSource)
+            return
+        }
+        pendingWireless = false
+        pendingWirelessAnalyticsSource = analyticsSource
+        pickPioneerPhone(phone)
+    }
+
+    private fun bootPhoneLabel(
+        choices: List<com.shilapi.xcertplay.vehicle.adapters.pioneer.wireless.PioneerVehicleWireless.Phone>,
+        lastConnected: String?,
+        phone: com.shilapi.xcertplay.vehicle.adapters.pioneer.wireless.PioneerVehicleWireless.Phone,
+    ): String {
+        val name = phone.name.ifBlank { getString(R.string.paired_device) }
+        val label = if (choices.count { it.name == phone.name } > 1) {
+            name + " · " + phone.address.takeLast(5)
+        } else name
+        return if (phone.address.equals(lastConnected, true)) {
+            label + " (" + getString(R.string.phone_last_connected) + ")"
+        } else label
+    }
+
+    private fun showBootPhonePicker(
+        choices: List<com.shilapi.xcertplay.vehicle.adapters.pioneer.wireless.PioneerVehicleWireless.Phone>,
+        fallback: com.shilapi.xcertplay.vehicle.adapters.pioneer.wireless.PioneerVehicleWireless.Phone,
+        analyticsSource: String,
+    ) {
+        if (startupPickerDialog?.isShowing == true || switchingPhone) return
+        val lastConnected = DiPlayPreferences.lastConnectedPhoneAddress(this)
+        var secondsLeft = STARTUP_PICKER_SECONDS
+        val hint = TextView(this).apply {
+            setTextColor(MUTED); textSize = 15f; gravity = Gravity.CENTER
+            setPadding(0, dp(STARTUP_PICKER_HINT_GAP_DP), 0, 0)
+            text = getString(R.string.startup_picker_countdown,
+                bootPhoneLabel(choices, lastConnected, fallback), secondsLeft)
+        }
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(STARTUP_PICKER_PADDING_DP), dp(STARTUP_PICKER_GAP_DP), dp(STARTUP_PICKER_PADDING_DP), 0)
+        }
+        lateinit var dialog: AlertDialog
+        choices.forEach { phone ->
+            content.addView(actionButton(bootPhoneLabel(choices, lastConnected, phone), primary = phone == fallback) {
+                if (!dialog.isShowing || switchingPhone) return@actionButton
+                StartupPhonePicker.lastOutcome = StartupPhonePicker.Outcome.TAPPED
+                dialog.dismiss()
+                autoPickBootPhone(phone, analyticsSource)
+            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(STARTUP_PICKER_BUTTON_HEIGHT_DP)).apply {
+                bottomMargin = dp(STARTUP_PICKER_GAP_DP)
+            })
+        }
+        content.addView(hint)
+        val countdown = object : Runnable {
+            override fun run() {
+                if (!dialog.isShowing || isFinishing || isDestroyed) return
+                secondsLeft--
+                if (secondsLeft <= 0) {
+                    if (carPlayAlreadyOpen() || CarPlayBackgroundSession.hasProjection()) {
+                        StartupPhonePicker.lastOutcome = StartupPhonePicker.Outcome.CARPLAY_ALREADY_OPEN
+                        dialog.dismiss()
+                        return
+                    }
+                    StartupPhonePicker.lastOutcome = StartupPhonePicker.Outcome.COUNTDOWN
+                    dialog.dismiss()
+                    autoPickBootPhone(fallback, analyticsSource)
+                    return
+                }
+                hint.text = getString(R.string.startup_picker_countdown,
+                    bootPhoneLabel(choices, lastConnected, fallback), secondsLeft)
+                handler.postDelayed(this, STARTUP_PICKER_TICK_MILLIS)
+            }
+        }
+        dialog = appDialogBuilder().setTitle(getString(R.string.startup_picker_title))
+            .setView(ScrollView(appDialogContext()).apply { addView(content) })
+            .setNegativeButton(getString(R.string.cancel)) { _, _ ->
+                StartupPhonePicker.lastOutcome = StartupPhonePicker.Outcome.CANCELLED
+            }
+            .setOnCancelListener { StartupPhonePicker.lastOutcome = StartupPhonePicker.Outcome.CANCELLED }
+            .setOnDismissListener {
+                handler.removeCallbacks(countdown)
+                if (startupPickerDialog === dialog) {
+                    startupPickerDialog = null
+                    startupPickerAutomatic = false
+                }
+            }
+            .create()
+        dialog.setCanceledOnTouchOutside(false)
+        startupPickerDialog = dialog
+        startupPickerAutomatic = true
+        askAgainAfterRecreate = false
+        dialog.show()
+        handler.postDelayed(countdown, STARTUP_PICKER_TICK_MILLIS)
+    }
+
     private fun choosePioneerPhone() {
+        if (switchingPhone) return
         Thread({
             val result=runCatching { com.shilapi.xcertplay.vehicle.adapters.pioneer.wireless.PioneerVehicleWireless.phones() }
             runOnUiThread {
@@ -7831,18 +8053,109 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
                     appDialogBuilder().setTitle(getString(R.string.choose_your_iphone))
                         .setMessage(getString(R.string.settings_pioneer_pair_original))
                         .setPositiveButton(getString(R.string.got_it),null).show()
-                } else appDialogBuilder().setTitle(getString(R.string.choose_your_iphone))
-                    .setItems(phones.map { phone ->
-                        val name=phone.name.ifBlank { getString(R.string.paired_device) }
-                        if(phones.count { it.name==phone.name }>1) "$name · ${phone.address.takeLast(5)}" else name
-                    }.toTypedArray()) { _,index ->
-                        val phone=phones[index]
-                        DiPlayPreferences.savePhone(this,phone.address,phone.name.ifBlank { "iPhone" })
-                        val start=pendingWireless;pendingWireless=false;render()
-                        if(start)connect(true, analyticsSource = pendingWirelessAnalyticsSource)
-                    }.setNegativeButton(getString(R.string.cancel)) { _,_ -> pendingWireless=false }.show()
+                } else {
+                    val selected=DiPlayPreferences.phoneAddress(this)
+                    appDialogBuilder().setTitle(getString(R.string.choose_your_iphone))
+                        .setItems(phones.map { phone ->
+                            val name=phone.name.ifBlank { getString(R.string.paired_device) }
+                            val label=if(phones.count { it.name==phone.name }>1) name + " · " + phone.address.takeLast(5) else name
+                            val state=when {
+                                phone.connected -> getString(R.string.phone_bt_connected)
+                                phone.address.equals(selected,true) -> getString(R.string.phone_selected)
+                                else -> getString(R.string.phone_not_connected)
+                            }
+                            label + "  (" + state + ")"
+                        }.toTypedArray()) { _,index ->
+                            pickPioneerPhone(phones[index])
+                        }.setNegativeButton(getString(R.string.cancel)) { _,_ -> pendingWireless=false }.show()
+                }
             }
         },"pioneer-paired-phones").apply { isDaemon=true;start() }
+    }
+
+    /**
+     * Picks a phone from the vehicle's paired list. When the target phone is not connected to the
+     * car's Bluetooth, the switch is performed through the vendor profile IPC and rolled back on
+     * failure.
+     */
+    private fun pickPioneerPhone(phone: com.shilapi.xcertplay.vehicle.adapters.pioneer.wireless.PioneerVehicleWireless.Phone) {
+        if (switchingPhone) return
+        val previousAddress=DiPlayPreferences.phoneAddress(this)
+        val previousName=DiPlayPreferences.phoneName(this)
+        val start=pendingWireless
+        pendingWireless=false
+        iphoneQuestionAnswered=true
+        StartupPhonePicker.coveredAutomaticQuestion=false
+        if (phone.connected) {
+            DiPlayPreferences.savePhone(this,phone.address,phone.name.ifBlank { "iPhone" })
+            render()
+            if (start || !phone.address.equals(previousAddress,true)) {
+                connect(true, analyticsSource = pendingWirelessAnalyticsSource)
+            }
+            return
+        }
+        switchingPhone=true
+        val dialog=appDialogBuilder().setTitle(getString(R.string.choose_your_iphone))
+            .setMessage(getString(R.string.switching_bluetooth_to, phone.name.ifBlank { "iPhone" }))
+            .setCancelable(false).show()
+        val retainWired=CarPlayBackgroundSession.hasSession() &&
+            !AirPlayPersistence.loadWirelessEnabled(this)
+        if (CarPlayBackgroundSession.hasSession() && !retainWired) {
+            CarPlayBackgroundSession.stop {
+                runOnUiThread { runPioneerPhoneSwitch(phone,previousAddress,retainWired,previousName,dialog) }
+            }
+        } else {
+            runPioneerPhoneSwitch(phone,previousAddress,retainWired,previousName,dialog)
+        }
+    }
+
+    private fun runPioneerPhoneSwitch(
+        phone: com.shilapi.xcertplay.vehicle.adapters.pioneer.wireless.PioneerVehicleWireless.Phone,
+        previousAddress: String?,
+        retainWired: Boolean,
+        previousName: String,
+        dialog: AlertDialog,
+    ) {
+        Thread({
+            val result=runCatching {
+                com.shilapi.xcertplay.vehicle.adapters.pioneer.wireless.PioneerVehicleWireless.switchPhone(
+                    phone.address, previousAddress, { message -> android.util.Log.i("DiPlayPhoneSwitch", message) })
+            }
+            result.exceptionOrNull()?.let { android.util.Log.e("DiPlayPhoneSwitch", "switch failed", it) }
+            val switchResult=result.getOrNull()
+            if (switchResult is com.shilapi.xcertplay.vehicle.adapters.pioneer.wireless.PioneerVehicleWireless.SwitchResult.Switched ||
+                switchResult is com.shilapi.xcertplay.vehicle.adapters.pioneer.wireless.PioneerVehicleWireless.SwitchResult.AlreadyConnected) {
+                DiPlayPreferences.savePhone(applicationContext, phone.address, phone.name.ifBlank { "iPhone" })
+            }
+            runOnUiThread { onPioneerPhoneSwitchResult(phone,retainWired,previousName,dialog,switchResult) }
+        },"pioneer-phone-switch").apply { isDaemon=true;start() }
+    }
+
+    private fun onPioneerPhoneSwitchResult(
+        phone: com.shilapi.xcertplay.vehicle.adapters.pioneer.wireless.PioneerVehicleWireless.Phone,
+        retainWired: Boolean,
+        previousName: String,
+        dialog: AlertDialog,
+        switchResult: com.shilapi.xcertplay.vehicle.adapters.pioneer.wireless.PioneerVehicleWireless.SwitchResult?,
+    ) {
+        switchingPhone=false
+        runCatching { dialog.dismiss() }
+        if (isFinishing || isDestroyed) return
+        if (switchResult is com.shilapi.xcertplay.vehicle.adapters.pioneer.wireless.PioneerVehicleWireless.SwitchResult.Switched ||
+            switchResult is com.shilapi.xcertplay.vehicle.adapters.pioneer.wireless.PioneerVehicleWireless.SwitchResult.AlreadyConnected) {
+            val name=phone.name.ifBlank { "iPhone" }
+            DiPlayPreferences.savePhone(this, phone.address, name)
+            toast(getString(R.string.switched_to_phone, name))
+            render()
+            if (retainWired) return
+            connect(true, analyticsSource = pendingWirelessAnalyticsSource)
+            return
+        }
+        val failed=switchResult as? com.shilapi.xcertplay.vehicle.adapters.pioneer.wireless.PioneerVehicleWireless.SwitchResult.Failed
+        toast(if (failed?.rolledBack==true && previousName.isNotBlank()) {
+            getString(R.string.switch_phone_failed_rolled_back, previousName)
+        } else getString(R.string.switch_phone_failed))
+        render()
     }
 
     private fun wirelessHelp() {
@@ -8943,6 +9256,8 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
     private val FOCUS_RING get() = palette.focusRing
 
     companion object {
+        private val phoneSwitchInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
+        private val bootPhoneDetectionFlag = java.util.concurrent.atomic.AtomicBoolean(false)
         internal fun isDefaultEntry(intent: Intent): Boolean =
             !intent.hasExtra("page") && (intent.action == null || intent.action == Intent.ACTION_MAIN)
 
