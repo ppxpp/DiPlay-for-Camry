@@ -62,6 +62,7 @@ fun ConnectionProgress.status(status: CarPlayStatus) {
         CarPlayStatus.Pairing, CarPlayStatus.ConnectingControl,
         CarPlayStatus.RunningWireless, CarPlayStatus.RunningControl -> step(ConnectionStep.CONTROL)
         CarPlayStatus.WirelessActive, CarPlayStatus.WirelessActiveFallback -> sessionRequested()
+        is CarPlayStatus.IphoneNotListed -> step(ConnectionStep.DEVICE, true)
         CarPlayStatus.ControlEnded, is CarPlayStatus.Failed -> stop(ConnectionOutcome.FAILED)
     }
 }

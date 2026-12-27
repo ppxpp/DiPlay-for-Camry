@@ -67,6 +67,7 @@ class PioneerVehicleHotspot(context: Context, private var isCancelled: () -> Boo
                 "Vehicle hotspot preparation timed out", timeoutMillis)
             return remaining
         }
+        PioneerHotspotRetention.awaitSwitchPrewarm(remainingBudget())
         claimRetained()
         started=true
         if(reused) {
@@ -83,6 +84,7 @@ class PioneerVehicleHotspot(context: Context, private var isCancelled: () -> Boo
         return current().start(remainingBudget()).also { startMode = if (current().retainable()) "created" else "existing" }
     }
     @Synchronized override fun validateReady() { check(!closed);current().validateReady() }
+    @Synchronized override fun validateReadyLight() { check(!closed);current().validateReadyLight() }
     @Synchronized override fun connectionDiagnosticSnapshot() = delegate?.connectionDiagnosticSnapshot() ?: "vehicle_ap=pending"
     @Synchronized override fun close() {
         closeInternal(retainForAutomaticRetry = false)

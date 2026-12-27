@@ -11,6 +11,7 @@ import com.shilapi.xcertplay.update.UpdateChannelStore
 import com.shilapi.xcertplay.update.UpdateRelease
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -65,9 +66,26 @@ class UpdateHomeAvailabilityTest {
         controller.pause().stop().destroy()
     }
 
+    @Test fun anUpdateFoundWhileDiPlayWasInTheBackgroundShowsWhenHomeReturns() {
+        val controller = Robolectric.buildActivity(DiPlayActivity::class.java).setup()
+        val activity = controller.get()
+        val text = activity.getString(R.string.update_available_home, release().tagName)
+        fun shown() = descendants(activity.window.decorView).filterIsInstance<TextView>().any { it.text == text }
+        assertFalse(shown())
+
+        // The check after opening finds a release while CarPlay is in front.
+        controller.pause().stop()
+        UpdateChannelStore.save(application, UpdateChannel.STABLE)
+        UpdateAvailability.save(application, release(), UpdateChannel.STABLE)
+        controller.start().resume()
+
+        assertTrue(shown())
+        controller.pause().stop().destroy()
+    }
+
     private fun release() = UpdateRelease(
         tagName = "v99.0.0",
-        versionCode = 99L,
+        versionCode = 6005L,
         apkName = "DiPlay.apk",
         apkUrl = "https://example.com/DiPlay.apk",
         checksumsUrl = "https://example.com/SHA256SUMS.txt",

@@ -206,18 +206,24 @@ internal object PioneerNavigationBridge {
         }
         val inputFresh = worker.status().first && System.nanoTime() - parsedReceivedNs in 0..10_000_000_000L
         val apple = route.currentApple().takeIf { inputFresh }
-        val next = apple?.let {
-            direction(it.type, it.drivingSide)?.let { icon ->
-                val index = route.currentManeuverIndex() ?: -1
-                val distance = it.distanceMeters.coerceIn(0, 1_000_000)
-                val now = System.nanoTime()
-                val approach = policy.evaluate(CamryHudPolicy.Input(index, it.type, it.road, distance), configured, now)
-                // Before the threshold, send no navigation frame; ARROWGUIDE can also appear on HUD.
-                if (approach) Guidance(index, icon, distance, it.road.take(128), "TBT") else null
-            }
+        val meterType = runCatching { mapOwnership?.meterType() ?: 1 }.getOrDefault(1)
+        val currentDirection = apple?.let { directionFor(it, meterType) }
+        val next = currentDirection?.let { direction ->
+            val maneuver = apple ?: return@let null
+            val index = route.currentManeuverIndex() ?: -1
+            val distance = maneuver.distanceMeters.coerceIn(0, 1_000_000)
+            val now = System.nanoTime()
+            val approach = policy.evaluate(
+                CamryHudPolicy.Input(index, maneuver.type, maneuver.road, distance), configured, now,
+            )
+            // Before the threshold, send no navigation frame; ARROWGUIDE can also appear on HUD.
+            if (approach) {
+                Guidance(index, direction.label, distance, maneuver.road.take(128),
+                    configured.guidanceMode.name, direction.code)
+            } else null
         }
         inputDistanceMeters = apple?.distanceMeters
-        val supported = apple != null && direction(apple.type, apple.drivingSide) != null
+        val supported = currentDirection != null
         val freshNavigation = supported && inputFresh
         // Keep protection until our final clear completes. Renew only on this output worker.
         mapOwnership?.maintain(freshNavigation || ownsOutput || clearPending)
@@ -296,6 +302,7 @@ internal object PioneerNavigationBridge {
         policy.reset()
         candidateAvailable = false
         updates.reset()
+        MeterPatch.onNavigationInactive()
         if (initialized) requestClear(worker.stopReason)
         mapOwnership?.release()
         PioneerHudCapture.event("session_end", JSONObject().put("queueOverflows", worker.overflowCount))
@@ -305,6 +312,7 @@ internal object PioneerNavigationBridge {
     private fun requestClear(cause: String, preservePendingGuidance: Boolean = false) {
         acceptsMeterRefresh = false
         meterRefreshPending.set(false)
+        MeterPatch.onNavigationInactive()
         if (!preservePendingGuidance) updates.reset()
         reason = cause
         // A clear is also a Meter write: never erase a native map the user has reopened.
@@ -335,7 +343,8 @@ internal object PioneerNavigationBridge {
     private fun send(guidance: Guidance?) {
         if (guidance == null) clearAttempts++ else updates.attempted(System.nanoTime())
         val attempt = JSONObject().put("active", guidance != null).put("reason", reason)
-            .put("direction", guidance?.direction.orEmpty()).put("distanceMeters", guidance?.distance ?: 0)
+            .put("direction", guidance?.direction.orEmpty()).put("directionCode", guidance?.directionCode ?: 0)
+            .put("distanceMeters", guidance?.distance ?: 0)
             .put("road", guidance?.road.orEmpty()).put("clearAttempt", clearAttempts)
             .put("maneuverIndex", guidance?.maneuverIndex ?: JSONObject.NULL)
             .put("guideMode", guidance?.guideMode ?: "INVALID")
@@ -359,7 +368,7 @@ internal object PioneerNavigationBridge {
                 infoType.getMethod(setter, Int::class.javaPrimitiveType)
                     .invoke(info, ctl.getField(constant).getInt(null))
             }
-            val meterType = mapOwnership?.meterType() ?: 1
+            val meterType = runCatching { mapOwnership?.meterType() ?: 1 }.getOrDefault(1)
             infoType.getMethod("setNaviInfoType", Int::class.javaPrimitiveType).invoke(info, meterType)
             if (newInfo) {
                 number("setNaviState", if (guidance == null) "METER_NAVI_STATE_NOTINGUIDE" else "METER_NAVI_STATE_INGUIDE")
@@ -371,29 +380,28 @@ internal object PioneerNavigationBridge {
             // A retained SDK object must also change mode when entering/leaving the approach.
             number("setGuideState", "METER_GUIDE_STATE_${guidance?.guideMode ?: "INVALID"}")
             val direction = guidance?.direction ?: "METER_GUIDE_DIRECTION_INVALID"
-            val mappedDirection = if (meterType == 2) when (direction) {
-                "METER_GUIDE_DIRECTION_LEFT_FRONT_AUTONAVI" -> "METER_GUIDE_DIRECTION_LEFT_FRONT_1"
-                "METER_GUIDE_DIRECTION_RIGHT_FRONT_AUTONAVI" -> "METER_GUIDE_DIRECTION_RIGHT_FRONT_1"
-                "METER_GUIDE_DIRECTION_DEST_AUTONAVI" -> "METER_GUIDE_DIRECTION_DEST_1"
-                "METER_GUIDE_DIRECTION_ISLAND_IN_AUTONAVI", "METER_GUIDE_DIRECTION_ISLAND_OUT_AUTONAVI" -> "METER_GUIDE_DIRECTION_ISLAND_IN"
-                else -> direction
-            } else direction
-            number("setGuideDir", mappedDirection)
-            attempt.put("meterType", meterType).put("mappedDirection", mappedDirection)
-            evidence.put("meterType", meterType).put("mappedDirection", mappedDirection)
+            val directionCode = guidance?.directionCode ?: 0
+            infoType.getMethod("setGuideDir", Int::class.javaPrimitiveType).invoke(info, directionCode)
+            attempt.put("meterType", meterType).put("mappedDirection", direction).put("directionCode", directionCode)
+            evidence.put("meterType", meterType).put("mappedDirection", direction).put("directionCode", directionCode)
             infoType.getMethod("setNextRdName", String::class.java).invoke(info, guidance?.road.orEmpty())
             infoType.getMethod("setNextRdDistance", Int::class.javaPrimitiveType).invoke(info, guidance?.distance ?: 0)
             if (guidance != null) { retainedInfo = info; ownsOutput = true; acceptsMeterRefresh = true }
             lastOutputEvidence = evidence.put("result", "invoking_sdk").put("sdkInvokedAtMs", System.currentTimeMillis()).toString()
             val sdkReturn = ctl.getMethod("setNaviInfo", infoType).invoke(ctl.getMethod("getInstance").invoke(null), info)
-            evidence.put("meterType", meterType).put("mappedDirection", mappedDirection)
-                .put("sdkReturn", sdkReturn ?: JSONObject.NULL)
+            evidence.put("sdkReturn", sdkReturn ?: JSONObject.NULL)
             check(sdkReturn == true) { "Meter rejected navigation" }
             ownsOutput = guidance != null
             relinquishedOutput = false
             last = guidance
             lastError = null
-            if (guidance == null) { clearPending = false; retainedInfo = null }
+            if (guidance == null) {
+                clearPending = false
+                retainedInfo = null
+                MeterPatch.onNavigationInactive()
+            } else {
+                MeterPatch.onNavigationActive()
+            }
             successes++
             lastOutputEvidence = evidence.put("result", "sdk_accepted").put("finishedAtMs", System.currentTimeMillis()).toString()
             PioneerHudCapture.event("meter_success", attempt)
@@ -460,22 +468,21 @@ internal object PioneerNavigationBridge {
         }
     }
 
-    /** Use the physically verified icon families; unknown maneuvers clear rather than guess. */
-    private fun direction(type: Int, drivingSide: Int): String? {
-        val code = BydManeuverCodes.gaode(type, drivingSide)
-        val suffix = when (code) {
-            BydManeuverCodes.LEFT, BydManeuverCodes.SHARP_LEFT -> "LEFT"
-            BydManeuverCodes.RIGHT, BydManeuverCodes.SHARP_RIGHT -> "RIGHT"
-            BydManeuverCodes.SLIGHT_LEFT -> "LEFT_FRONT_AUTONAVI"
-            BydManeuverCodes.SLIGHT_RIGHT -> "RIGHT_FRONT_AUTONAVI"
-            BydManeuverCodes.U_TURN_LEFT, BydManeuverCodes.U_TURN_RIGHT -> "BACK"
-            BydManeuverCodes.STRAIGHT -> "FRONT"
-            BydManeuverCodes.DESTINATION -> "DEST_AUTONAVI"
-            BydManeuverCodes.ROUNDABOUT_ENTER -> "ISLAND_IN_AUTONAVI"
-            BydManeuverCodes.ROUNDABOUT_EXIT -> "ISLAND_OUT_AUTONAVI"
-            BydManeuverCodes.NONE -> return null
-            else -> "ISLAND_IN_AUTONAVI" // Exit numbering deliberately not enabled.
-        }
-        return "METER_GUIDE_DIRECTION_$suffix"
+    private data class Direction(val code: Int, val label: String)
+
+    /**
+     * Map the complete Apple maneuver set, junction angle and driving side to the meter's own
+     * direction vocabulary. Unknown maneuvers still clear rather than guess.
+     */
+    private fun directionFor(apple: BydAppleManeuver, meterType: Int): Direction? {
+        val code = PioneerDirectionCodes.code(
+            appleType = apple.type,
+            drivingSide = apple.drivingSide,
+            hasAngle = apple.hasAngle,
+            exitAngle = apple.exitAngle,
+            protocol = PioneerDirectionCodes.protocolForMeterType(meterType),
+        )
+        if (code == 0) return null
+        return Direction(code, PioneerDirectionCodes.name(code))
     }
 }

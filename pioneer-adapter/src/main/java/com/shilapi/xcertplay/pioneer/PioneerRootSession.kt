@@ -218,4 +218,53 @@ object PioneerRootSession {
 
     fun status(): JSONObject = cachedReady?.let { JSONObject(it.toString()) } ?: JSONObject().put("state", "NOT_READY")
 
+    /**
+     * Run the bundled 0152 meter patcher through the firmware root service. Paths and arguments are
+     * constrained to app files and the patcher's token set; callers cannot pass arbitrary shell text.
+     */
+    fun dispatchMeterPatch(
+        context: Context,
+        executable: File,
+        action: String,
+        modeIcon: String?,
+        out: File,
+        log: File,
+        pid: File,
+    ) {
+        require(action == "apply" || action == "revert")
+        if (action == "apply") require(modeIcon in setOf("0x00", "0x10", "0x09", "M")) else require(modeIcon == null)
+        val files = (context.applicationContext ?: context).filesDir.canonicalFile
+        val bin = executable.canonicalFile
+        val outFile = out.canonicalFile
+        val logFile = log.canonicalFile
+        val pidFile = pid.canonicalFile
+        for (file in listOf(bin, outFile, logFile, pidFile)) {
+            require(file.parentFile == files) { "Meter patch path outside app files" }
+        }
+        require(bin.isFile) { "Meter patch executable missing" }
+        val command = buildString {
+            append("umask 022; ")
+            append(PioneerRootDispatcher.quote(bin.path))
+            append(" --").append(action)
+            if (modeIcon != null) append(" --mode-icon=").append(modeIcon)
+            append(" --out=").append(PioneerRootDispatcher.quote(outFile.path))
+            append(" >").append(PioneerRootDispatcher.quote(logFile.path)).append(" 2>&1")
+            append(" & echo $! > ").append(PioneerRootDispatcher.quote(pidFile.path))
+            append("; ( sleep 1; chmod 644 ")
+            append(PioneerRootDispatcher.quote(logFile.path)).append(' ')
+            append(PioneerRootDispatcher.quote(outFile.path)).append(' ')
+            append(PioneerRootDispatcher.quote(pidFile.path))
+            append(" 2>/dev/null ) >/dev/null 2>&1 &")
+        }
+        PioneerRootDispatcher.dispatch(command)
+    }
+
+    /** Stop only the patcher process recorded in this app's pid file. */
+    fun killMeterPatchProcess(context: Context, pid: Int) {
+        require(pid > 1)
+        val pidFile = File((context.applicationContext ?: context).filesDir.canonicalFile, "meter_patch_pid.txt")
+        val recorded = runCatching { pidFile.readText().trim().toInt() }.getOrNull()
+        if (recorded == pid) PioneerRootDispatcher.dispatch("kill -9 $pid >/dev/null 2>&1")
+    }
+
 }

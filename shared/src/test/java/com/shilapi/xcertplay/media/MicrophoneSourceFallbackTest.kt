@@ -32,7 +32,7 @@ import org.robolectric.util.ReflectionHelpers
 
 /** Exercises the real sink/uplink, including creation, teardown and exported diagnostics. */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [28, 33], manifest = Config.NONE, shadows = [MicrophoneSourceFallbackTest.RecorderBuilder::class])
+@Config(sdk = [28, 33], manifest = Config.NONE, shadows = [MicrophoneSourceFallbackTest.RecorderBuilder::class, ShadowAudioModeRequests::class])
 class MicrophoneSourceFallbackTest {
     private val context get() = RuntimeEnvironment.getApplication()
     private val id = AudioStreamId(100, "speechrecognition")
@@ -47,7 +47,8 @@ class MicrophoneSourceFallbackTest {
         RecorderBuilder.rejectSources = emptySet()
         RecorderBuilder.uninitializedSources = emptySet()
         shadowOf(context).grantPermissions(Manifest.permission.RECORD_AUDIO, Manifest.permission.MODIFY_AUDIO_SETTINGS)
-        context.getSystemService(AudioManager::class.java).mode = AudioManager.MODE_RINGTONE
+        ShadowAudioModeRequests.clearRequests()
+        ShadowAudioModeRequests.otherProcess(AudioManager.MODE_RINGTONE)
         sink = AndroidMediaSink(context = context, onAudioDiagnostic = diagnostics::add)
         ShadowAudioRecord.setSourceProvider { recorder ->
             captured.set(recorder)
@@ -69,7 +70,7 @@ class MicrophoneSourceFallbackTest {
     @Test fun siriCreationFailureRetriesCommunicationOnceWithoutCallEffectsOrModeChanges() {
         RecorderBuilder.rejectSources = setOf(MediaRecorder.AudioSource.VOICE_RECOGNITION)
 
-        sink.onMicrophoneStarted(id, config("speechrecognition"))
+        sink.startMicrophoneAndWait(id, config("speechrecognition"))
 
         assertTrue(captureStarted.await(5, TimeUnit.SECONDS))
         val recorder = requireNotNull(captured.get())
@@ -79,7 +80,7 @@ class MicrophoneSourceFallbackTest {
         assertTrue(ShadowAudioEffect.getAudioEffects().isEmpty())
         assertTrue(diagnostics.any { it.contains("failure type=speechrecognition source=VOICE_RECOGNITION") && it.contains("stage=RECORDER_CREATION") })
         assertTrue(diagnostics.any { it.startsWith("Microphone: start type=speechrecognition source=VOICE_COMMUNICATION") })
-        sink.onMicrophoneStopped(id)
+        sink.stopMicrophoneAndWait(id)
         assertEquals(AudioRecord.STATE_UNINITIALIZED, recorder.state)
         assertTrue(diagnostics.any { it.contains("stats type=speechrecognition source=VOICE_COMMUNICATION") && it.endsWith("ended=true") })
     }
@@ -87,7 +88,7 @@ class MicrophoneSourceFallbackTest {
     @Test fun siriInitializationFailureReleasesRejectedRecorderBeforeFallbackCapture() {
         RecorderBuilder.uninitializedSources = setOf(MediaRecorder.AudioSource.VOICE_RECOGNITION)
 
-        sink.onMicrophoneStarted(id, config("speechrecognition"))
+        sink.startMicrophoneAndWait(id, config("speechrecognition"))
 
         assertTrue(captureStarted.await(5, TimeUnit.SECONDS))
         assertEquals(2, RecorderBuilder.built.size)
@@ -98,21 +99,21 @@ class MicrophoneSourceFallbackTest {
 
     @Test fun bothUnsupportedSourcesFailOnceAndALaterStreamCanStart() {
         RecorderBuilder.rejectSources = setOf(MediaRecorder.AudioSource.VOICE_RECOGNITION, MediaRecorder.AudioSource.VOICE_COMMUNICATION)
-        sink.onMicrophoneStarted(id, config("speechrecognition"))
+        sink.startMicrophoneAndWait(id, config("speechrecognition"))
         assertEquals(listOf(MediaRecorder.AudioSource.VOICE_RECOGNITION, MediaRecorder.AudioSource.VOICE_COMMUNICATION), RecorderBuilder.attempts)
         assertNull(captured.get())
         assertEquals(2, diagnostics.count { it.contains("stage=RECORDER_CREATION") })
         assertTrue(diagnostics.none { it.startsWith("Microphone: start") })
 
         RecorderBuilder.rejectSources = emptySet()
-        sink.onMicrophoneStarted(id, config("speechrecognition"))
+        sink.startMicrophoneAndWait(id, config("speechrecognition"))
         assertTrue(captureStarted.await(5, TimeUnit.SECONDS))
         assertEquals(MediaRecorder.AudioSource.VOICE_RECOGNITION, requireNotNull(captured.get()).audioSource)
     }
 
     @Test fun telephonyCreationFailureDoesNotRetryOrLeaveTheCallModeActive() {
         RecorderBuilder.rejectSources = setOf(MediaRecorder.AudioSource.VOICE_COMMUNICATION)
-        sink.onMicrophoneStarted(AudioStreamId(101, "telephony"), config("telephony"))
+        sink.startMicrophoneAndWait(AudioStreamId(101, "telephony"), config("telephony"))
         assertEquals(listOf(MediaRecorder.AudioSource.VOICE_COMMUNICATION), RecorderBuilder.attempts)
         assertNull(captured.get())
         assertEquals(AudioManager.MODE_RINGTONE, context.getSystemService(AudioManager::class.java).mode)

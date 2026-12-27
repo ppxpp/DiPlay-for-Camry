@@ -1,92 +1,159 @@
-# DiPlay
+# DiPlay 八代半凯美瑞 A 导航适配版
 
-## 凯美瑞车机适配版（本仓库重点）
+让八代半凯美瑞 A 导航车机使用 CarPlay 的适配版本。保留原车方向盘切歌、声音切换、昼夜模式和爱趣听使用习惯。
 
-> **本仓库面向丰田凯美瑞先锋车机，提供与原车操作相结合的 CarPlay 体验。** 基于 DiPlay，针对车机连接、声音通道、方向盘按键和日夜模式进行适配，并与原车爱趣听（WeCarFlow）协同工作。
+> 本仓库不是上游 DiPlay 官方仓库。上游面向比亚迪等车机的功能说明、下载入口和问题反馈不适用于这里。
 
-应用名为 **DiPlay-凯美瑞A导航**，包名为 `com.gtmc.app.fengyunyx.b819`，基于上游 **v0.2.21**。通过原车按键控制音乐、跟随车机切换白天和黑夜，并在使用 CarPlay 时协调爱趣听的播放行为，减少两个应用争抢声音的情况。
+<table>
+  <tr>
+    <td>
+      <h3>⚠️ 关于非官方售卖及安装包安全的声明</h3>
+      <p>近期发现闲鱼、抖音、小红书等平台存在<b>付费售卖本软件</b>、借本项目引流吸粉的行为。上述行为均与本项目及开发者无关。</p>
+      <p>特此声明：<b>本项目永久开源免费，不提供付费版或激活码。</b>请仅从<a href="https://diplay.mgulu.com">本站</a>获取安装包；非官方来源安装包可能存在隐私泄露等风险，由此引发的一切后果由使用者自行承担。</p>
+    </td>
+  </tr>
+</table>
 
-### 凯美瑞适配功能
+<p align="center">
+  <img src="docs/images/camry-a-navigation-screen.jpg" alt="八代半凯美瑞 A 导航车机运行 CarPlay" width="100%">
+</p>
+<p align="center"><sub>八代半凯美瑞 A 导航车机运行 CarPlay</sub></p>
 
-| 适配内容 | 使用说明 |
+## 相关链接
+
+- [官网](https://diplay.mgulu.com)
+- [安装教程](https://my.feishu.cn/wiki/DrNzwzq6miBWFUk6t1gcYSVwn3g)
+- [版本历史](https://my.feishu.cn/wiki/X7EIwlNS8iGKwqkOJ76c73dTn2g)
+- [下载页面](https://diplay.mgulu.com/history/)
+- [问题反馈](https://github.com/ppxpp/DiPlay-for-Camry/issues)
+
+## 适用车型
+
+- **八代半凯美瑞 A 导航车机**。
+- 判断方法：车机内有“车载微信”APP，就是 A 导航；没有车载微信的车机不是 A 导航，本适配版不保证适用。
+- 车机系统为 Android 6.0 及以上。
+- iPhone 无需越狱，但需要支持并开启 CarPlay。
+- 其他车型、其他车机固件未验证，可能无法使用。
+
+## 主要功能
+
+- 有线 CarPlay：通过 USB 数据线连接 iPhone。
+- 无线 CarPlay：使用原车蓝牙和车机热点连接（实验性）。
+- 方向盘上一曲/下一曲：通过配套的 WeCarFlow 桥接交给 CarPlay。
+- 爱趣听协同：CarPlay 使用期间协调爱趣听播放，减少两个应用抢声音。
+- 昼夜同步：CarPlay 跟随原车白天/黑夜状态切换。
+- 开机自启：车机启动后自动打开 DiPlay（需要开启设置并满足车机条件）。
+- 仪表/HUD 导航提示：实验性功能，部分车机可能需要额外配置。
+- 车速辅助定位：可选功能，默认关闭，需要车机固件和位置权限支持。
+
+## 安装前准备
+
+1. 车机需要允许安装 APK。
+2. 从[官网](https://diplay.mgulu.com)或[下载页面](https://diplay.mgulu.com/history/)获取安装包；源码仓库中不包含签名 APK。
+3. 首次安装建议先阅读[安装教程](https://my.feishu.cn/wiki/DrNzwzq6miBWFUk6t1gcYSVwn3g)。
+4. 建议停车后操作，首次连接时不要同时打开其他 CarPlay 类应用。
+5. 如需方向盘切歌，安装配套的隔离保护包，见 [wecarflow/release](wecarflow/release/)。
+
+## 安装与首次打开
+
+1. 把 DiPlay 安装到车机，不要安装到 iPhone。
+2. 打开 DiPlay，阅读并同意免责声明。
+3. 按提示授予蓝牙、Wi-Fi/定位、麦克风和通知等权限。
+4. 在连接设置中选择有线或无线连接方式。
+
+> 覆盖安装请使用同一来源的安装包；不同签名的安装包无法直接覆盖。
+
+## 连接 CarPlay
+
+### 有线连接
+
+1. 使用支持数据传输的 USB 线，连接车机的 USB 数据口。
+2. 在 DiPlay 中选择 USB 连接。
+3. 按 iPhone 提示允许 CarPlay。如果出现本地 VPN 授权，请允许；它只用于 USB 连接，不是上网 VPN。
+
+### 无线连接
+
+- **车机热点（实验性）**：先在原车蓝牙中配对 iPhone，再在 DiPlay 中选择这台 iPhone。应用会通过车机权限创建 5GHz 热点。
+
+> 无线连接受车机热点和蓝牙固件影响较大。首次使用时建议在停车状态完成配对和验证。
+
+## 凯美瑞专属功能
+
+### 方向盘切歌
+
+- 需要安装兼容的隔离保护包。
+- CarPlay 连接后才会转发按键；断开后不会向旧连接发送命令。
+- 安装、验收和限制见 [先锋方向盘切歌说明](docs/PIONEER_STEERING_WHEEL.md)。
+
+### 爱趣听协同
+
+- DiPlay 启动时只拉起需要的桥接服务，不启动爱趣听的播放器。
+- CarPlay 使用期间会协调爱趣听播放，减少声音冲突。
+- 播放保护提示可以关闭或选择“本次不再提示”，但不会解除播放保护。
+
+### 开机自启
+
+- 在 DiPlay 设置中开启开机自启。
+- 开机自启由 DiPlay 自身完成，无需额外安装其他启动工具。
+
+### 仪表/HUD 与车速
+
+- 仪表/HUD 导航提示为实验性功能，说明和当前验证情况见 [先锋 HUD 说明](docs/PIONEER_NAVIGATION_HUD.md)。
+- 车速辅助定位默认关闭，仅在开启先锋适配并提供位置权限时可选，详见 [先锋车速说明](docs/PIONEER_VEHICLE_SPEED.md)。
+
+## 更新
+
+- 打开应用后在设置或关于页面检查更新。
+- 版本历史：[版本历史](https://my.feishu.cn/wiki/X7EIwlNS8iGKwqkOJ76c73dTn2g)
+- 下载新版本：[下载页面](https://diplay.mgulu.com/history/)
+- 下载完成后由 Android 安装器安装，不会静默安装。
+- 覆盖升级请使用同一来源、同一签名的安装包。
+
+## 反馈与 BUG 提交
+
+遇到问题时，请使用应用内的“一键反馈”，再把反馈编号和照片提交到 GitHub Issue。
+
+### 第一步：一键反馈
+
+1. 打开 DiPlay 的“发送反馈”入口（问题页面里的“反馈此问题”也可以）。
+2. 选择问题类型，填写问题描述（必填）。
+3. 点击“一键反馈”。联网时会立即上传；没有网络时会先保存在本机，联网后可在“反馈记录”中重试。
+4. 发送成功后，记下页面显示的“反馈编号”。
+
+一键反馈会自动附带脱敏后的诊断信息，不需要手动导出报告。日志中的蓝牙地址、IP 等会自动脱敏，不会收集账号、手机号或联系方式。
+
+### 第二步：拍照并提交 Issue
+
+1. 拍下故障现象：车机屏幕、相关设置页或报错画面。
+2. 打开 [新建 Issue](https://github.com/ppxpp/DiPlay-for-Camry/issues/new?template=bug.yml)，会直接打开 BUG 模板。
+3. 标题建议使用：`[BUG] 简要描述问题`。
+4. 正文请附上：
+   - 一键反馈返回的**反馈编号**
+   - 故障照片
+   - 车型与车机固件版本
+   - iPhone 型号与系统版本
+   - 连接方式（有线 / 无线）
+   - 复现步骤、发生时间、预期结果和实际结果
+5. 提交后，维护者会用反馈编号查询对应的诊断信息。
+
+> “已发送”只表示服务端已收到反馈，不代表问题已经被处理；请在 Issue 中继续跟踪。
+
+## 注意事项
+
+- 仅面向凯美瑞先锋车机；其他车型、其他车机固件和 Android 版本未逐一验证。
+- 上游面向比亚迪、DiLink、Geely 等车机的专属功能不适用于本适配版。
+- 仪表/HUD、方向盘切歌、开机自启等功能仍可能受车机固件影响，请以实车结果为准。
+- 本项目不是 Apple 认证产品，使用风险由使用者自行承担。使用前请阅读 [免责声明](DISCLAIMER.md)。
+
+## 进阶说明
+
+| 文档 | 内容 |
 | --- | --- |
-| 先锋车机连接 | 针对先锋固件处理有线连接与数据传输，支持连接超时处理和重试。 |
-| 原车声音通道 | 对接车机音源管理，分别处理 CarPlay 音乐与导航提示的播放通道。 |
-| 方向盘按键 | 通过 WeCarFlow 桥接，将原车前后曲按键交给 CarPlay 使用。 |
-| 爱趣听播放保护 | DiPlay 启动时只拉起所需桥接服务，不启动爱趣听的播放器业务；CarPlay 连接后启用相应的播放冲突保护。 |
-| 音乐使用提醒 | 保护生效时，打开爱趣听会提示优先使用 CarPlay 音乐。提示支持关闭，也可勾选“本次不再提示”。 |
-| 白天／黑夜同步 | CarPlay 跟随原车昼夜状态切换，配合车机的日间与夜间使用场景。 |
+| [先锋方向盘切歌](docs/PIONEER_STEERING_WHEEL.md) | 安装、验收与限制 |
+| [先锋 HUD/仪表](docs/PIONEER_NAVIGATION_HUD.md) | 功能说明与验证情况 |
+| [先锋车速](docs/PIONEER_VEHICLE_SPEED.md) | 车速辅助定位说明 |
+| [免责声明](DISCLAIMER.md) | Apple、MFi 与使用风险 |
 
-### DiPlay 与爱趣听怎样配合
+## 许可
 
-**DiPlay** 负责连接 iPhone、显示 CarPlay、播放声音和接收触控；**WeCarFlow 桥接**负责对接原车按键、播放状态和冲突保护。使用 CarPlay 音乐时，建议通过 CarPlay 选择和播放歌曲，避免同时在爱趣听中播放音乐。
-
-**关闭提醒窗口不会解除播放保护。** 勾选“本次不再提示”后，爱趣听主进程重启前不再弹出；只退到后台或断开后重新连接 CarPlay，不会清除这项选择。
-
-本分支最低支持 Android 6.0（API23），DiPlay 与配套 WeCarFlow 使用共用签名。适配范围为凯美瑞先锋车机，具体兼容性取决于车型、车机固件和 iPhone 系统版本。配套项目说明见 [WeCarFlow](wecarflow/README.md)。
-
-**下方为上游项目介绍。** 其中比亚迪支持范围、`com.shihab.diplay` 包名、官方下载及问题反馈入口均属于上游；凯美瑞适配版请以本节说明为准。
-
-[English](README.md) · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-TW.md)
-
-**CarPlay for compatible BYD Android head units.** Wired and wireless, with the familiar DiAuto interface. Independent app: `com.shihab.diplay`.
-
-> **BYD support scope:** These projects focus on BYD cars. They may work on other brands, but other brands are unsupported and there are no plans to add support or fix brand-specific incompatibilities.
-
-> **Disclaimer:** DiPlay is not affiliated with, endorsed by, or authorized by Apple and is not an MFi-certified product. The software is provided **as-is** with no warranty (GPL-3.0). Driving-safety, regulatory, privacy and intellectual-property risks from use are your own responsibility — read [DISCLAIMER.md](DISCLAIMER.md) before installing or distributing.
-
-[Download & website](https://shihabal3amri.github.io/DiPlay/) · [Release](https://github.com/shihabal3amri/DiPlay/releases/tag/v0.2.21) · [Report a problem](https://github.com/shihabal3amri/DiPlay/issues/new/choose)
-
-![DiPlay home](site/assets/home.png)
-
-## 0.2.21 — public preview
-
-Install on the **car**, not the iPhone. No jailbreak, dongle, Mac, account or authentication server is required for use. Core CarPlay does not require ADB; optional dashboard, battery, wheel-speed and parked-video features do. Your head unit must permit APK installation. The mobile APK targets Android 6.0+ (API 23); Compatibility depends on head-unit firmware and iOS; see [Android 6 compatibility](docs/ANDROID6_COMPATIBILITY.md). Wireless supports Wi-Fi Direct, the car’s existing hotspot or Existing Wi-Fi / Same LAN. Android 6.0–9 Wi-Fi Direct uses a firmware-dependent legacy path with generated group credentials and unverified requested frequency; see [Android 9 Wi-Fi Direct](docs/ANDROID9_WIFI_DIRECT.md). Android 10+ verifies its negotiated group frequency.
-
-- Wired USB and wireless CarPlay with local authentication.
-- BYD HUD navigation with arrows, distance and street names on verified firmware.
-- Car hotspot support, improved audio buffering and saved receive diagnostics.
-- Automatic address discovery, fixed-channel Wi-Fi fallbacks and successful-configuration memory.
-- Icon/text size, resolution and frame rate; applying a display change reconnects CarPlay.
-- Local diagnostic export. Reports are sent only if you choose to share them.
-- Separate installation alongside DiAuto. Run one projection app at a time.
-
-This is **not an Apple-certified product**. The upstream public APK uses an experimental accessory identity recovered from public Carlinkit firmware, not a newly provisioned MFi identity for DiPlay. This fork takes standalone authentication files from a private local directory; explicit source-only builds exclude them (see [build modes](docs/BUILD.md)). A bundled private key is extractable. Acceptance after future iOS updates, reliability across head units and suitability of that identity for general distribution are unresolved. This release invites community testing; it is not a guarantee of universal compatibility.
-
-## What’s new in 0.2.21
-
-- Music plays in step with the iPhone again: on 0.2.20, pause, skip and track changes could come seconds late, and the speed could wobble.
-- Wired CarPlay recovers by itself when the iPhone never opens CarPlay, no longer waits forever after **Disconnect**, and keeps a connection that has already recovered.
-- DiPlay no longer closes when the microphone is used on head units without Android's own Opus encoder, and music comes back after a call or a short interruption.
-- Wireless CarPlay says why it cannot start; on BYD head units the dashboard is handed back to the car when CarPlay ends, and DiPlay no longer closes from the DiYou desktop card.
-- DiPlay installs on Android 7.0 and is available in Italian.
-- New options, off by default: temporary system bars, black rounded corners, a play/pause wheel key, double press for Siri, importing the car hotspot details, a home-screen bubble and the car's own music rhythm.
-
-See [0.2.21 release notes](docs/RELEASE-NOTES-0.2.21.md) for features, compatibility limits and contribution credits.
-
-If a problem remains, reproduce it on **0.2.21**, then use **Settings → Diagnostics → Save diagnostic report**. Android 10+ normally saves to **Downloads/DiPlay**; Android 7.0–9 asks for storage access and saves there too. If unavailable, use **View report** or **Share** from the confirmation, which identifies external/private fallback storage. Review the `.txt` and add it to a matching [existing issue](https://github.com/shihabal3amri/DiPlay/issues), or [create one](https://github.com/shihabal3amri/DiPlay/issues/new/choose). Include vehicle/head-unit model, exact firmware and Android/DiLink, phone/iOS, connection backend, relevant settings, steps and failure time. Reports are shared only when you choose; never post your hotspot password.
-
-## Documentation
-
-[Existing Wi-Fi / Same LAN](docs/EXISTING_WIFI.md) keeps the iPhone and head unit
-on an external router. See the guide for setup and build requirements.
-
-- [Install and connect](docs/INSTALL.md)
-- [Compatibility and troubleshooting](docs/COMPATIBILITY.md)
-- [Smooth wireless CarPlay](docs/SMOOTH_WIRELESS.md)
-- [Privacy and diagnostic reports](docs/PRIVACY.md)
-- [Build from source](docs/BUILD.md) — select `mobile` for the main DiPlay app; `maphost` is a map sample.
-- [Release notes](CHANGELOG.md)
-- [Credits and licenses](docs/THIRD_PARTY_NOTICES.md)
-
-The app and the website source include English, Arabic, Russian, Ukrainian, Spanish, Simplified Chinese, Traditional Chinese (Taiwan), and Japanese. Traditional Chinese uses Taiwan wording; the app also recognizes Hong Kong/Macao and explicit Hant selections without claiming separate regional translations. Choose the app language in Settings; on Android 13+, it stays synchronized with Android’s per-app language setting. See the [Traditional Chinese guide](README.zh-TW.md) for installation, settings, troubleshooting, privacy and build instructions.
-
-## Source and credits
-
-Based on [xcertplay](https://github.com/shilapi/xcertplay), GPL-3.0. The home/settings UI and website adapt [DiAuto](https://github.com/shihabal3amri/DiAuto), AGPL-3.0; that license is included in `docs/licenses`. Preserve those notices when distributing modifications. CarPlay and its icon belong to Apple Inc.; no Apple or BYD affiliation or endorsement is implied.
-
-This repository starts with a clean public source snapshot. Local research, tester reports and release-signing secrets are excluded. The complete source corresponding to the APK is provided with every release; experimental runtime identity assets are described separately in the build instructions and notices.
-
-## Local release packaging
-
-The mobile debug and release APKs bundle the experimental accessory identity from the project-local `.private/runtime-assets/offline-mfi/` directory by default. The directory is ignored by Git; fresh checkouts and CI must provision the two runtime files before building the mobile app. `DIPLAY_AUTH_ASSETS_DIR` overrides that directory. The Git repository and source archive exclude all accessory and Android signing keys; tests generate synthetic identities at runtime. Publishing an APK makes its bundled identity extractable; building locally does not preserve that identity's confidentiality.
+本项目基于 [DiPlay](https://github.com/shihabal3amri/DiPlay)，遵循 GPL-3.0（见 [LICENSE](LICENSE)）。CarPlay、iPhone 等是 Apple Inc. 的商标；本项目与 Apple 无关联，也未获 Apple 授权或认可。

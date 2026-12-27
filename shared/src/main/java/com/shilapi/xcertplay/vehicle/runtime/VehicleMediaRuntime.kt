@@ -3,6 +3,7 @@ package com.shilapi.xcertplay.vehicle.runtime
 import android.content.Context
 import android.os.Looper
 import android.os.SystemClock
+import android.view.KeyEvent
 import com.shilapi.xcertplay.vehicle.adapters.pioneer.CeamInstrumentMediaSink
 import com.shilapi.xcertplay.vehicle.adapters.wecarflow.QQMusicPlaybackGuardClient
 import com.shilapi.xcertplay.vehicle.api.LocalPlaybackGuardClient
@@ -20,6 +21,8 @@ class VehicleMediaRuntime private constructor(
     context: Context,
     private val sendCommand: (MediaCommand) -> Boolean,
     private val report: (String) -> Unit,
+    private val onWheelKey: (Any, KeyEvent) -> Boolean,
+    private val wheelActionCount: () -> Long,
 ) : Closeable {
     private val context = context.applicationContext
     private val generation = AtomicLong()
@@ -36,6 +39,12 @@ class VehicleMediaRuntime private constructor(
     private var progressTask: ScheduledFuture<*>? = null
     private var companionPublishResult: Boolean? = null
     @Volatile private var retriedGuard = false
+    private val directSteering = if (com.shilapi.xcertplay.pioneer.PioneerUsbPolicy.matchesDevice())
+        com.shilapi.xcertplay.vehicle.adapters.pioneer.PioneerDirectSteering(
+            onKey = { token, event -> !disposed && session === token && onWheelKey(token, event) },
+            report = report,
+            actionCount = wheelActionCount,
+        ) else null
 
     init {
         prepareCompanion(this.context)
@@ -46,6 +55,7 @@ class VehicleMediaRuntime private constructor(
         if (disposed || (!active && session !== token) || (active && session === token)) return
         session = if (active) token else null
         val revision = generation.incrementAndGet()
+        directSteering?.sessionChanged(if (active) token else null)
         protected = false
         ready = if (active) CountDownLatch(1) else CountDownLatch(0)
         latest = Retained(NowPlayingSnapshot(), SystemClock.elapsedRealtime())
@@ -119,7 +129,8 @@ class VehicleMediaRuntime private constructor(
                     }
                 }
             }
-        })
+        // On the Pioneer path the companion never relays media controls; the legacy code stays for reference.
+        }, suppressControl = { directSteering != null })
 
     private fun refreshPublished(revision: Long) {
         worker.execute {
@@ -192,6 +203,7 @@ class VehicleMediaRuntime private constructor(
     override fun close() {
         if (disposed) return
         disposed = true
+        directSteering?.close()
         session = null
         generation.incrementAndGet()
         ready.countDown()
@@ -221,8 +233,10 @@ class VehicleMediaRuntime private constructor(
                 }.onFailure { log("Vehicle: companion warm-up failed ${it.javaClass.simpleName}") }
             }
         }
-        fun create(context: Context, sendCommand: (MediaCommand) -> Boolean, report: (String) -> Unit): VehicleMediaRuntime? =
-            if (VehicleAudioRouting.available) VehicleMediaRuntime(context, sendCommand, report) else null
+        fun create(context: Context, sendCommand: (MediaCommand) -> Boolean, report: (String) -> Unit,
+                   onWheelKey: (Any, KeyEvent) -> Boolean,
+                   wheelActionCount: () -> Long = { 0L }): VehicleMediaRuntime? =
+            if (VehicleAudioRouting.available) VehicleMediaRuntime(context, sendCommand, report, onWheelKey, wheelActionCount) else null
     }
 }
 

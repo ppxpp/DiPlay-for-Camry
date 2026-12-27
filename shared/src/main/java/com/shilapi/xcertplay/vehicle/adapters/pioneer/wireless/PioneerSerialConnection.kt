@@ -94,6 +94,7 @@ internal class PioneerSerialConnection(
         check((binder.output(79, device.handle) ?: 0) and APPLE_SERIAL_PROFILE != 0) {
             "目标不支持 0x80 配置位"
         }
+        val startedAt = SystemClock.elapsedRealtime()
         val requested = PioneerAppleSerialProfilePolicy.withoutAppleSerial(current) or APPLE_SERIAL_PROFILE
         log("为所选 iPhone 启用 Apple 串口：原配置=$current 请求配置=$requested")
         owned = true
@@ -107,6 +108,7 @@ internal class PioneerSerialConnection(
             waitFor("配置阶段串口释放", 10_000) { idle() }
         }
         owned = false
+        log("WIRELESS_SEGMENT name=bt_apple_profile durMs=${SystemClock.elapsedRealtime() - startedAt} result=ready")
         return true
     }
 
@@ -133,6 +135,7 @@ internal class PioneerSerialConnection(
         repair.prepareBaseline(device,binder)
         check(serialJournal.edit().putString("phone",device.address).putString("boot",PioneerCallbackRepair.boot()).commit()) { "Cannot persist serial ownership" }
         check(PioneerBlueforceNative.open()=="OK")
+        val serialStartedAt = SystemClock.elapsedRealtime()
         try {
             check(idle()) { "存在占用串口；仅允许从全部端口空闲开始" }
             val paired = adapter.paired()
@@ -141,6 +144,7 @@ internal class PioneerSerialConnection(
             }
             clearForeignAppleSerialProfiles(paired)
             check(idle()) { "清理非目标手机 Apple 串口后 index0 仍被占用" }
+            refreshStableDevice()
             if (ensureSelectedPhoneAppleSerial()) refreshStableDevice()
             check(adapter.query("getSppEnableApple") == true) { "系统 Apple 串口开关关闭；未修改全局开关" }
             check(idle()) { "连接前串口已被占用" }
@@ -160,11 +164,14 @@ internal class PioneerSerialConnection(
             // index0 can be connected to another paired phone. That is not a valid CarPlay
             // owner: release the Apple candidate, wait for idle, then let the selected phone
             // claim index0 again. No other phone's HFP/A2DP is disconnected here.
-            val addressWaitEnd = SystemClock.elapsedRealtime() + 3_000
-            while (binder.query(134, 0) != listOf(0, 0) && !selected(device) &&
+            val addressWaitStart = SystemClock.elapsedRealtime()
+            val addressWaitEnd = addressWaitStart + 3_000
+            while (!selected(device) && binder.query(134, 0) != listOf(0, 0) &&
                 SystemClock.elapsedRealtime() < addressWaitEnd) {
-                Thread.sleep(250)
+                Thread.sleep(100)
             }
+            log("WIRELESS_SEGMENT name=bt_address_wait durMs=${SystemClock.elapsedRealtime() - addressWaitStart} " +
+                "result=${if (selected(device)) "selected" else "audit-decides"}")
             var audited: PioneerCallbackRepair.Result? = runCatching { repair.audit() }.getOrNull()
             var port = audited?.ports?.firstOrNull { it.index == 0 }
             val foreignByPort = port != null && port.connected &&
@@ -182,6 +189,7 @@ internal class PioneerSerialConnection(
                 // phone's profile changes. Re-establish both invariants before retry.
                 clearForeignAppleSerialProfiles(adapter.paired())
                 check(idle()) { "重新清理非目标手机 Apple 串口后 index0 仍被占用" }
+                refreshStableDevice()
                 if (ensureSelectedPhoneAppleSerial()) refreshStableDevice()
                 owned = true
                 val retryResult = binder.startCandidate()
@@ -208,6 +216,7 @@ internal class PioneerSerialConnection(
             check(selected(device)) { "串口地址与所选 iPhone 不符，禁止发送" }
             log("index0 已连接，地址=${PioneerBlueforceNative.address()}；开始 DiPlay iAP2 链路验证")
 
+            log("WIRELESS_SEGMENT name=bt_serial durMs=${SystemClock.elapsedRealtime() - serialStartedAt} result=ready")
             return PioneerBlueforceNative.stream(device.address,cancelled,log).also { stream=it }
         } catch (failure: Throwable) {
             runCatching { close() }.onFailure { failure.addSuppressed(it) }
@@ -270,7 +279,7 @@ internal class PioneerSerialConnection(
             check(cleanup || !cancelled.get()) { "Pioneer connection cancelled" }
             if(ready())return
             check(SystemClock.elapsedRealtime()<end) { "$description timed out" }
-            Thread.sleep(250)
+            Thread.sleep(50)
         }
     }
 

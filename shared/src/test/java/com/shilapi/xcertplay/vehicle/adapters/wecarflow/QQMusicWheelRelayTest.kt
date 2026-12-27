@@ -81,4 +81,18 @@ class QQMusicWheelRelayTest {
         assertFalse(deliver(client(), 99))
         assertTrue(commands.isEmpty())
     }
+
+    @Test fun suppressedCompanionControlsAreAcknowledgedWithoutForwarding() {
+        val client = QQMusicPlaybackGuardClient(RuntimeEnvironment.getApplication(), {}, {},
+            { commands.add(it); true }, {}, suppressControl = { true })
+        for (code in listOf(1, 2)) {
+            for (command in listOf(1, 2, 4, 5)) {
+                assertTrue(deliver(client, command, code = code))
+            }
+        }
+        assertTrue(commands.isEmpty())
+        client.close()
+        assertFalse(deliver(client, 4, code = 1))
+        assertTrue(commands.isEmpty())
+    }
 }

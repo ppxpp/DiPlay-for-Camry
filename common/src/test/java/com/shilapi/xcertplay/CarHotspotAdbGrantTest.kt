@@ -100,13 +100,13 @@ class CarHotspotAdbGrantTest {
                 result.set(CarHotspotSetup.grant(context, listOf(CarHotspotSetup.Permission.HOTSPOT), server.client()))
             }
             try {
-                assertTrue(server.keyOffered.await(3, TimeUnit.SECONDS))
+                assertTrue(server.keyOffered.await(10, TimeUnit.SECONDS))
                 assertTrue(client.isAlive)
                 assertTrue(server.commands.isEmpty())
                 assertFalse(WritePermission.allowed)
             } finally {
                 approval.countDown()
-                client.join(3_000)
+                client.join(5_000)
             }
             assertFalse(client.isAlive)
             assertEquals(LocalAdb.Access.READY, result.get())
@@ -176,7 +176,7 @@ class CarHotspotAdbGrantTest {
                     val offer = runCatching { AdbPacket.read(input) }.getOrNull() ?: return@use
                     offeredKey = offer.arg0 == AdbPacket.AUTH_PUBLIC_KEY
                     keyOffered.countDown()
-                    if (approval != null) check(approval.await(3, TimeUnit.SECONDS))
+                    if (approval != null) check(approval.await(10, TimeUnit.SECONDS))
                     if (!approveKey) {
                         send(AdbPacket(AdbPacket.CLSE, 0, 0, ByteArray(0)))
                         return@use

@@ -22,6 +22,7 @@ import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.atomic.AtomicBoolean
 import org.junit.After
 import org.junit.Assert.*
+import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -39,7 +40,8 @@ import org.robolectric.shadows.ShadowAudioRecord
 import org.robolectric.shadows.ShadowLog
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [29], manifest = Config.NONE, shadows = [TelephonyMicrophoneTest.ConfigurableAudioEffect::class])
+@Config(sdk = [29], manifest = Config.NONE,
+    shadows = [TelephonyMicrophoneTest.ConfigurableAudioEffect::class, ShadowAudioModeRequests::class])
 class TelephonyMicrophoneTest {
     private val context get() = RuntimeEnvironment.getApplication()
     private val telephony = AudioStreamId(100, "telephony")
@@ -51,6 +53,7 @@ class TelephonyMicrophoneTest {
 
     @Before fun setUp() {
         ConfigurableAudioEffect.resetStatus()
+        ShadowAudioModeRequests.clearRequests()
         shadowOf(context).grantPermissions(Manifest.permission.RECORD_AUDIO, Manifest.permission.MODIFY_AUDIO_SETTINGS)
         context.getSharedPreferences("diplay_bt_suspend", 0).edit().clear().commit()
         shadowOf(context.getSystemService(BluetoothManager::class.java).adapter).setState(BluetoothAdapter.STATE_ON)
@@ -79,8 +82,8 @@ class TelephonyMicrophoneTest {
     }
 
     @Test fun telephonyEnablesEffectsOnItsRecorderAndRestoresThePreviousMode() {
-        manager.mode = AudioManager.MODE_RINGTONE
-        sink.onMicrophoneStarted(telephony, config("telephony"))
+        ShadowAudioModeRequests.otherProcess(AudioManager.MODE_RINGTONE)
+        sink.startMicrophoneAndWait(telephony, config("telephony"))
         val record = awaitCapture()
 
         assertEquals(AudioManager.MODE_IN_COMMUNICATION, manager.mode)
@@ -93,48 +96,112 @@ class TelephonyMicrophoneTest {
             assertEquals(record.audioSessionId, Shadow.extract<ShadowAudioEffect>(it).audioSession)
         }
 
-        sink.onMicrophoneStopped(telephony)
+        sink.stopMicrophoneAndWait(telephony)
         assertEquals(AudioManager.MODE_RINGTONE, manager.mode)
         assertTrue(ShadowAudioEffect.getAudioEffects().isEmpty())
         assertEquals(AudioRecord.STATE_UNINITIALIZED, record.state)
     }
 
+    @Test fun aCallLeavesCommunicationModeOnceItsOtherOwnerLetsGo() {
+        // #987: the Telecom call for the car's phone audio, or the car's own phone app, enters communication mode
+        // before DiPlay's call does. DiPlay asked for that mode again after the call and kept the head unit in it,
+        // with no music or navigation, after the other owner had let go.
+        val diagnostics = CopyOnWriteArrayList<String>()
+        sink.close()
+        sink = AndroidMediaSink(context = context, onAudioDiagnostic = diagnostics::add)
+        ShadowAudioModeRequests.otherProcess(AudioManager.MODE_IN_COMMUNICATION)
+        sink.startMicrophoneAndWait(telephony, config("telephony"))
+        awaitCapture()
+        sink.stopMicrophoneAndWait(telephony)
+        assertEquals(AudioManager.MODE_IN_COMMUNICATION, manager.mode)
+
+        ShadowAudioModeRequests.otherProcess(AudioManager.MODE_NORMAL)
+        assertEquals(AudioManager.MODE_NORMAL, manager.mode)
+        assertTrue(diagnostics.joinToString("\n"), diagnostics.any {
+            it.startsWith("Audio: mode restored requested=${AudioManager.MODE_NORMAL} now=${AudioManager.MODE_IN_COMMUNICATION}")
+        })
+    }
+
+    @Test fun closingTheSinkDuringACallAlsoLetsTheModeGo() {
+        ShadowAudioModeRequests.otherProcess(AudioManager.MODE_IN_COMMUNICATION)
+        sink.startMicrophoneAndWait(telephony, config("telephony"))
+        awaitCapture()
+        sink.close()
+        ShadowAudioModeRequests.otherProcess(AudioManager.MODE_NORMAL)
+        assertEquals(AudioManager.MODE_NORMAL, manager.mode)
+    }
+
     @Test fun aCallWhileCarBluetoothIsOffUsesTheCabinMicrophone() {
+        val diagnostics = recordDiagnostics()
         context.getSharedPreferences("diplay_bt_suspend", 0).edit().putBoolean("restore_initially_enabled", true).commit()
         shadowOf(context.getSystemService(BluetoothManager::class.java).adapter).setState(BluetoothAdapter.STATE_OFF)
         manager.mode = AudioManager.MODE_NORMAL
-        sink.onMicrophoneStarted(telephony, config("telephony"))
+        sink.startMicrophoneAndWait(telephony, config("telephony"))
         val record = awaitCapture()
         assertEquals(AudioManager.MODE_NORMAL, manager.mode)
         assertEquals(MediaRecorder.AudioSource.MIC, record.audioSource)
+        assertTrue(diagnostics.joinToString("\n"),
+            diagnostics.any { it.startsWith("Microphone: start type=telephony source=MIC ") })
         assertTrue(ShadowAudioEffect.getAudioEffects().isEmpty())
-        sink.onMicrophoneStopped(telephony)
+        sink.stopMicrophoneAndWait(telephony)
         assertEquals(AudioManager.MODE_NORMAL, manager.mode)
     }
 
     @Test fun aCallInTheCarsPhoneStateRecordsFromVoiceRecognitionWithoutCallEffects() {
+        val diagnostics = recordDiagnostics()
         BydOutputSettings.setPhoneAudioRoute(context, true)
         PhoneAudioRoute.attach(context)
         try {
-            sink.onMicrophoneStarted(telephony, config("telephony"))
+            sink.startMicrophoneAndWait(telephony, config("telephony"))
             val record = awaitCapture()
             assertEquals(MediaRecorder.AudioSource.VOICE_RECOGNITION, record.audioSource)
+            // #987: the report said VOICE_COMMUNICATION for these calls, so it could not show the car's phone state.
+            assertTrue(diagnostics.joinToString("\n"),
+                diagnostics.any { it.startsWith("Microphone: start type=telephony source=VOICE_RECOGNITION ") })
             assertTrue(ShadowAudioEffect.getAudioEffects().isEmpty())
         } finally {
             BydOutputSettings.setPhoneAudioRoute(context, false)
         }
     }
 
+    @Test @Config(sdk = [28])
+    fun aSilentWindowNamesTheModeAndWhatElseIsRecording() {
+        // #987: calls and Siri recorded only zeros on a head unit that stayed in communication mode, and the
+        // report could not show whether another app held the microphone.
+        val diagnostics = recordDiagnostics()
+        sink.startMicrophoneAndWait(speechRecognition, config("speechrecognition"))
+        val record = awaitCapture()
+        val audio = shadowOf(manager)
+        audio.setActiveRecordingConfigurations(listOf(
+            audio.createActiveRecordingConfiguration(record.audioSessionId, MediaRecorder.AudioSource.VOICE_RECOGNITION, context.packageName),
+            audio.createActiveRecordingConfiguration(record.audioSessionId + 1, MediaRecorder.AudioSource.VOICE_COMMUNICATION, "com.example.carphone"),
+        ), false)
+        manager.mode = AudioManager.MODE_IN_COMMUNICATION
+        sink.stopMicrophoneAndWait(speechRecognition)
+        val stats = diagnostics.last { it.startsWith("Microphone: stats") }
+        assertTrue(stats, stats.endsWith("peakDbfs=silent audioMode=3 otherRecordings=[VOICE_COMMUNICATION] ended=true"))
+    }
+
+    @Test @Config(sdk = [28])
+    fun aSilentWindowWithNoOtherRecordingSaysSo() {
+        val diagnostics = recordDiagnostics()
+        sink.startMicrophoneAndWait(speechRecognition, config("speechrecognition"))
+        awaitCapture()
+        sink.stopMicrophoneAndWait(speechRecognition)
+        val stats = diagnostics.last { it.startsWith("Microphone: stats") }
+        assertTrue(stats, stats.endsWith("peakDbfs=silent audioMode=0 otherRecordings=none ended=true"))
+    }
+
     @Test fun anUnverifiedPauseFlagDoesNotSwitchCallAudioRouting() {
         context.getSharedPreferences("diplay_bt_suspend", 0).edit()
             .putBoolean("suspended_by_us", true).putBoolean("restore_initially_enabled", true).commit()
-        sink.onMicrophoneStarted(telephony, config("telephony"))
+        sink.startMicrophoneAndWait(telephony, config("telephony"))
         assertEquals(MediaRecorder.AudioSource.VOICE_COMMUNICATION, awaitCapture().audioSource)
         assertEquals(AudioManager.MODE_IN_COMMUNICATION, manager.mode)
     }
 
     @Test fun speechRecognitionDoesNotChangeModeOrEnableTelephonyEffects() {
-        sink.onMicrophoneStarted(speechRecognition, config("speechrecognition"))
+        sink.startMicrophoneAndWait(speechRecognition, config("speechrecognition"))
         val record = awaitCapture()
         assertEquals(AudioManager.MODE_NORMAL, manager.mode)
         assertEquals(MediaRecorder.AudioSource.VOICE_RECOGNITION, record.audioSource)
@@ -145,9 +212,9 @@ class TelephonyMicrophoneTest {
         sink.close()
         val diagnostics = CopyOnWriteArrayList<String>()
         sink = AndroidMediaSink(context = context, onAudioDiagnostic = diagnostics::add)
-        sink.onMicrophoneStarted(speechRecognition, config("speechrecognition"))
+        sink.startMicrophoneAndWait(speechRecognition, config("speechrecognition"))
         awaitCapture()
-        sink.onMicrophoneStopped(speechRecognition)
+        sink.stopMicrophoneAndWait(speechRecognition)
         val microphone = diagnostics.filter { it.startsWith("Microphone:") }
         assertTrue(microphone.any { it.startsWith("Microphone: start type=speechrecognition source=VOICE_RECOGNITION codec=LPCM") })
         assertTrue(microphone.any { it.contains("Microphone: stats") && it.endsWith("ended=true") })
@@ -158,42 +225,42 @@ class TelephonyMicrophoneTest {
     @Test fun diagnosticCallbackFailureDoesNotStopSpeechRecognitionCapture() {
         sink.close()
         sink = AndroidMediaSink(context = context, onAudioDiagnostic = { throw IllegalStateException("diagnostic callback failed") })
-        sink.onMicrophoneStarted(speechRecognition, config("speechrecognition"))
+        sink.startMicrophoneAndWait(speechRecognition, config("speechrecognition"))
         val record = awaitCapture()
         assertEquals(AudioRecord.RECORDSTATE_RECORDING, record.recordingState)
         assertEquals(MediaRecorder.AudioSource.VOICE_RECOGNITION, record.audioSource)
         assertEquals(AudioManager.MODE_NORMAL, manager.mode)
-        sink.onMicrophoneStopped(speechRecognition)
+        sink.stopMicrophoneAndWait(speechRecognition)
         assertEquals(AudioRecord.STATE_UNINITIALIZED, record.state)
     }
 
     @Test fun diagnosticCallbackFailureDoesNotStopCallCaptureOrChangeModeRestoration() {
         sink.close()
         sink = AndroidMediaSink(context = context, onAudioDiagnostic = { throw IllegalStateException("diagnostic callback failed") })
-        manager.mode = AudioManager.MODE_RINGTONE
-        sink.onMicrophoneStarted(telephony, config("telephony"))
+        ShadowAudioModeRequests.otherProcess(AudioManager.MODE_RINGTONE)
+        sink.startMicrophoneAndWait(telephony, config("telephony"))
         val record = awaitCapture()
         assertEquals(AudioRecord.RECORDSTATE_RECORDING, record.recordingState)
         assertEquals(MediaRecorder.AudioSource.VOICE_COMMUNICATION, record.audioSource)
         assertEquals(AudioManager.MODE_IN_COMMUNICATION, manager.mode)
         assertEquals(2, ShadowAudioEffect.getAudioEffects().size)
-        sink.onMicrophoneStopped(telephony)
+        sink.stopMicrophoneAndWait(telephony)
         assertEquals(AudioManager.MODE_RINGTONE, manager.mode)
         assertTrue(ShadowAudioEffect.getAudioEffects().isEmpty())
     }
 
     @Test fun stoppingAnotherStreamDoesNotRestoreTheCallMode() {
-        sink.onMicrophoneStarted(telephony, config("telephony"))
+        sink.startMicrophoneAndWait(telephony, config("telephony"))
         awaitCapture()
-        sink.onMicrophoneStopped(speechRecognition)
+        sink.stopMicrophoneAndWait(speechRecognition)
         assertEquals(AudioManager.MODE_IN_COMMUNICATION, manager.mode)
         assertEquals(microphoneLog(), 2, ShadowAudioEffect.getAudioEffects().size)
-        sink.onMicrophoneStopped(telephony)
+        sink.stopMicrophoneAndWait(telephony)
         assertEquals(AudioManager.MODE_NORMAL, manager.mode)
     }
 
     @Test fun closingTheSinkReleasesEffectsAndRestoresMode() {
-        sink.onMicrophoneStarted(telephony, config("telephony"))
+        sink.startMicrophoneAndWait(telephony, config("telephony"))
         awaitCapture()
         sink.close()
         assertEquals(AudioManager.MODE_NORMAL, manager.mode)
@@ -201,18 +268,18 @@ class TelephonyMicrophoneTest {
     }
 
     @Test fun duplicateStartDoesNotOverwriteTheOriginalModeOrCreateMoreEffects() {
-        manager.mode = AudioManager.MODE_RINGTONE
-        sink.onMicrophoneStarted(telephony, config("telephony"))
+        ShadowAudioModeRequests.otherProcess(AudioManager.MODE_RINGTONE)
+        sink.startMicrophoneAndWait(telephony, config("telephony"))
         awaitCapture()
-        sink.onMicrophoneStarted(telephony, config("telephony"))
+        sink.startMicrophoneAndWait(telephony, config("telephony"))
         assertEquals(microphoneLog(), 2, ShadowAudioEffect.getAudioEffects().size)
-        sink.onMicrophoneStopped(telephony)
+        sink.stopMicrophoneAndWait(telephony)
         assertEquals(AudioManager.MODE_RINGTONE, manager.mode)
     }
 
     @Test fun failedRecorderInitializationRestoresThePreviousMode() {
-        manager.mode = AudioManager.MODE_RINGTONE
-        sink.onMicrophoneStarted(telephony, config("telephony").copy(sampleRate = 1))
+        ShadowAudioModeRequests.otherProcess(AudioManager.MODE_RINGTONE)
+        sink.startMicrophoneAndWait(telephony, config("telephony").copy(sampleRate = 1))
         assertEquals(AudioManager.MODE_RINGTONE, manager.mode)
         assertNull(recorder.get())
         assertTrue(ShadowAudioEffect.getAudioEffects().isEmpty())
@@ -257,38 +324,76 @@ class TelephonyMicrophoneTest {
         verifyRestoreFailure(failGetter = true)
     }
 
+    @Test fun aMicrophoneWhoseStreamAlreadyEndedNeverRecords() {
+        val diagnostics = CopyOnWriteArrayList<String>()
+        val uplink = MicrophoneUplink(config("speechrecognition"), onDiagnostic = diagnostics::add)
+        uplink.close()
+        try {
+            assertFalse(uplink.start())
+            assertFalse(uplink.start())
+            assertTrue(diagnostics.joinToString("\n"), diagnostics.isEmpty())
+        } finally { uplink.close() }
+    }
+
+    @Test
+    @Config(shadows = [SlowRestoreAudioManager::class])
+    fun aSlowMicrophoneStopReportsHowLongEachPartTook() {
+        val diagnostics = recordDiagnostics()
+        sink.startMicrophoneAndWait(telephony, config("telephony"))
+        awaitCapture()
+        sink.stopMicrophoneAndWait(telephony)
+        val line = diagnostics.last()
+        val times = Regex("Audio: slow microphone stop elapsedMs=(\\d+) recorderMs=(\\d+) modeMs=(\\d+) queuedMs=(\\d+) " +
+            "stream=AudioStreamId\\(type=100, audioType=telephony\\)").matchEntire(line)
+        assertNotNull(diagnostics.joinToString("\n"), times)
+        val (elapsed, _, mode, _) = times!!.destructured
+        assertTrue(line, mode.toLong() >= SlowRestoreAudioManager.RESTORE_MILLIS)
+        assertTrue(line, elapsed.toLong() >= mode.toLong())
+    }
+
+    @Test fun aNormalMicrophoneStopIsNotReportedAsSlow() {
+        val diagnostics = recordDiagnostics()
+        sink.startMicrophoneAndWait(telephony, config("telephony"))
+        awaitCapture()
+        val startNs = System.nanoTime()
+        sink.stopMicrophoneAndWait(telephony)
+        // On a machine so loaded that this stop took a second, the line would be right.
+        assumeTrue(System.nanoTime() - startNs < 1_000_000_000L)
+        assertTrue(diagnostics.joinToString("\n"), diagnostics.none { it.contains("slow microphone stop") })
+    }
+
     private fun verifyRestoreFailure(failGetter: Boolean) {
         sink.close()
         val diagnostics = CopyOnWriteArrayList<String>()
         sink = AndroidMediaSink(context = context, onAudioDiagnostic = diagnostics::add)
-        manager.mode = AudioManager.MODE_RINGTONE
-        sink.onMicrophoneStarted(telephony, config("telephony"))
+        ShadowAudioModeRequests.otherProcess(AudioManager.MODE_RINGTONE)
+        sink.startMicrophoneAndWait(telephony, config("telephony"))
         val record = awaitCapture()
         FailingRestoreAudioManager.failSetter = true
         FailingRestoreAudioManager.failGetter = failGetter
         try {
-            sink.onMicrophoneStopped(telephony)
+            sink.stopMicrophoneAndWait(telephony)
             assertEquals(AudioRecord.STATE_UNINITIALIZED, record.state)
             assertTrue(ShadowAudioEffect.getAudioEffects().isEmpty())
             val failure = diagnostics.single { it.startsWith("Audio: mode restore failed") }
             val expectedMode = if (failGetter) "unknown" else AudioManager.MODE_IN_COMMUNICATION.toString()
-            assertTrue(failure, failure.contains("requested=${AudioManager.MODE_RINGTONE} now=$expectedMode"))
+            assertTrue(failure, failure.contains("requested=${AudioManager.MODE_NORMAL} now=$expectedMode"))
             assertTrue(failure, failure.contains("error=SecurityException"))
-            sink.onMicrophoneStopped(telephony)
+            sink.stopMicrophoneAndWait(telephony)
             assertEquals(1, diagnostics.count { it.startsWith("Audio: mode restore failed") })
         } finally { FailingRestoreAudioManager.resetFailures() }
     }
 
     @Test fun unavailableEffectsDoNotPreventRecording() {
         ShadowAudioEffect.reset()
-        sink.onMicrophoneStarted(telephony, config("telephony"))
+        sink.startMicrophoneAndWait(telephony, config("telephony"))
         assertEquals(AudioRecord.RECORDSTATE_RECORDING, awaitCapture().recordingState)
         assertTrue(ShadowAudioEffect.getAudioEffects().isEmpty())
     }
 
     @Test fun enableFailureReleasesRejectedEffectsAndContinuesRecording() {
         ConfigurableAudioEffect.enableStatus = AudioEffect.ERROR_INVALID_OPERATION
-        sink.onMicrophoneStarted(telephony, config("telephony"))
+        sink.startMicrophoneAndWait(telephony, config("telephony"))
         assertEquals(AudioRecord.RECORDSTATE_RECORDING, awaitCapture().recordingState)
         assertTrue(ShadowAudioEffect.getAudioEffects().isEmpty())
         assertTrue(ShadowLog.getLogsForTag("xcertplay-usb").any {
@@ -299,7 +404,7 @@ class TelephonyMicrophoneTest {
     @Test
     @Config(shadows = [ThrowingEchoCanceler::class])
     fun echoCancelerCreationFailureStillAllowsNoiseSuppressionAndRecording() {
-        sink.onMicrophoneStarted(telephony, config("telephony"))
+        sink.startMicrophoneAndWait(telephony, config("telephony"))
         assertEquals(AudioRecord.RECORDSTATE_RECORDING, awaitCapture().recordingState)
         assertEquals(microphoneLog(), 1, ShadowAudioEffect.getAudioEffects().size)
         val effect = ShadowAudioEffect.getAudioEffects().single()
@@ -310,7 +415,7 @@ class TelephonyMicrophoneTest {
     @Test
     @Config(shadows = [RejectingAudioManager::class])
     fun modeFailureDoesNotEscapeTheDownlinkCallback() {
-        sink.onMicrophoneStarted(telephony, config("telephony"))
+        sink.startMicrophoneAndWait(telephony, config("telephony"))
         assertNull(recorder.get())
         assertEquals(AudioManager.MODE_NORMAL, manager.mode)
         assertTrue(ShadowLog.getLogsForTag("xcertplay-usb").any { it.msg.contains("microphone start failed") })
@@ -320,14 +425,14 @@ class TelephonyMicrophoneTest {
         sink.close()
         sink = AndroidMediaSink(context = context, callEchoCancellation = true)
         registerCallDownlink()
-        sink.onMicrophoneStarted(telephony, config("telephony"))
+        sink.startMicrophoneAndWait(telephony, config("telephony"))
         assertEquals(AudioRecord.RECORDSTATE_RECORDING, awaitCapture().recordingState)
-        assertTrue(microphoneLog(), microphoneLog().contains("microphone echo canceller enabled=false"))
-        sink.onMicrophoneStopped(telephony)
+        assertTrue(microphoneLog(), microphoneLog().contains("Microphone: type=telephony echo canceller enabled=false"))
+        sink.stopMicrophoneAndWait(telephony)
     }
 
     @Test fun defaultCallCaptureKeepsPlatformEffectsWithoutStartingExperimentalProcessing() {
-        sink.onMicrophoneStarted(telephony, config("telephony"))
+        sink.startMicrophoneAndWait(telephony, config("telephony"))
         assertEquals(AudioRecord.RECORDSTATE_RECORDING, awaitCapture().recordingState)
         assertEquals(2, ShadowAudioEffect.getAudioEffects().size)
         assertFalse(microphoneLog().contains("echo canceller"))
@@ -385,7 +490,7 @@ class TelephonyMicrophoneTest {
             assertEquals(2, ShadowAudioEffect.getAudioEffects().size)
             assertTrue(ShadowAudioEffect.getAudioEffects().all { it.enabled })
             assertTrue(microphoneLog().contains("platform AEC could not be disabled"))
-            assertTrue(microphoneLog().contains("microphone echo canceller enabled=false"))
+            assertTrue(microphoneLog().contains("Microphone: type=telephony echo canceller enabled=false"))
         } finally { uplink.close() }
     }
 
@@ -413,14 +518,14 @@ class TelephonyMicrophoneTest {
         val references = org.robolectric.util.ReflectionHelpers.getField<Map<AudioStreamId, EchoReference>>(sink, "callEchoReferences")
         val firstReference = references.getValue(telephony)
         assertNotSame(firstReference, references.getValue(second))
-        sink.onMicrophoneStarted(telephony, config("telephony"))
+        sink.startMicrophoneAndWait(telephony, config("telephony"))
         awaitCapture()
         val uplinks = org.robolectric.util.ReflectionHelpers.getField<Map<AudioStreamId, MicrophoneUplink>>(sink, "microphoneUplinks")
         assertSame(firstReference, org.robolectric.util.ReflectionHelpers.getField<EchoReference>(uplinks.getValue(telephony), "echoReference"))
 
         sink.onAudioStopped(second)
         assertEquals(setOf(telephony), references.keys)
-        sink.onMicrophoneStopped(telephony)
+        sink.stopMicrophoneAndWait(telephony)
         sink.onAudioStopped(telephony)
         assertTrue(references.isEmpty())
         registerCallDownlink()
@@ -433,7 +538,7 @@ class TelephonyMicrophoneTest {
         sink.close()
         sink = AndroidMediaSink(context = context, callEchoCancellation = true)
         registerCallDownlink()
-        sink.onMicrophoneStarted(telephony, config("telephony").copy(sampleRate = 48_000))
+        sink.startMicrophoneAndWait(telephony, config("telephony").copy(sampleRate = 48_000))
         awaitCapture()
         assertTrue(microphoneLog(), microphoneLog().contains("echo canceller skipped rate=48000"))
         assertTrue(ShadowAudioEffect.getAudioEffects().all { it.enabled })
@@ -474,10 +579,47 @@ class TelephonyMicrophoneTest {
         override fun close() { closed = true }
     }
 
+    // #1237: which echo canceller and which platform effects ran during a call reached logcat only.
+    @Test fun callEchoAndNoiseDecisionsReachTheAudioDiagnosticCallback() {
+        val diagnostics = CopyOnWriteArrayList<String>()
+        val fake = FakeCallEchoCanceller()
+        provideCallFrame()
+        val uplink = MicrophoneUplink(config("telephony"), onDiagnostic = diagnostics::add,
+            echoReference = EchoReference(16_000), echoCancellerFactory = { _, _, _ -> fake })
+        try {
+            assertTrue(uplink.start())
+            awaitCapture()
+            assertTrue(fake.processed.await(5, TimeUnit.SECONDS))
+        } finally { uplink.close() }
+        assertEquals(listOf(
+            "Microphone: type=telephony platform effect=AEC enabled=false",
+            "Microphone: type=telephony platform effect=NS enabled=false",
+            "Microphone: type=telephony echo canceller enabled=true tail=250ms",
+        ), diagnostics.filter { it.startsWith("Microphone: type=") })
+    }
+
+    @Test fun platformCallEffectsReachTheAudioDiagnosticCallback() {
+        val diagnostics = recordDiagnostics()
+        sink.startMicrophoneAndWait(telephony, config("telephony"))
+        awaitCapture()
+        sink.stopMicrophoneAndWait(telephony)
+        assertEquals(listOf(
+            "Microphone: type=telephony platform effect=AEC enabled=true",
+            "Microphone: type=telephony platform effect=NS enabled=true",
+        ), diagnostics.filter { it.startsWith("Microphone: type=") })
+    }
+
     @Test fun speechRecognitionNeverStartsTheEchoCanceller() {
-        sink.onMicrophoneStarted(speechRecognition, config("speechrecognition"))
+        sink.startMicrophoneAndWait(speechRecognition, config("speechrecognition"))
         awaitCapture()
         assertFalse(microphoneLog().contains("echo canceller"))
+    }
+
+    private fun recordDiagnostics(): MutableList<String> {
+        sink.close()
+        val diagnostics = CopyOnWriteArrayList<String>()
+        sink = AndroidMediaSink(context = context, onAudioDiagnostic = diagnostics::add)
+        return diagnostics
     }
 
     private fun awaitCapture(): AudioRecord {
@@ -539,7 +681,18 @@ class TelephonyMicrophoneTest {
     }
 
     @Implements(AudioManager::class)
-    class FailingRestoreAudioManager : ShadowAudioManager() {
+    class SlowRestoreAudioManager : ShadowAudioModeRequests() {
+        @Implementation override fun setMode(mode: Int) {
+            if (mode == AudioManager.MODE_NORMAL) Thread.sleep(RESTORE_MILLIS)
+            super.setMode(mode)
+        }
+        companion object {
+            const val RESTORE_MILLIS = 1_100L
+        }
+    }
+
+    @Implements(AudioManager::class)
+    class FailingRestoreAudioManager : ShadowAudioModeRequests() {
         @Implementation override fun setMode(mode: Int) {
             if (failSetter) throw SecurityException("Mode restore denied")
             super.setMode(mode)
