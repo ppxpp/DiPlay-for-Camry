@@ -56,4 +56,5 @@ stage: alpha=0, beta=5, stable=9；sequence: alpha/beta 的 NN（stable 为 0）
 - 有改动时，按该渠道已有快照计算下一个 `NN`，构建 `-PdiplayUpdateChannel=<channel>`、`-PdiplayVersionName=DiPlay凯美瑞A导航适配版_x.y.z-<channel>.NN` 的签名包。
 - 上传 APK、校验和与带 `sourceBranch` / `sourceCommit` 的快照后，自动通过 `update-service/scripts/promote-release.mjs` 设为该渠道当前版本（等价于 `/admin/` 的“设为当前版本”）。
 - 快照与公开接口的版本、versionCode、渠道、签名证书都会在同一次运行中校验。
+- 校验通过后自动创建并推送 annotated tag `v<APP_VERSION>`（如 `v0.7.0-alpha.01`，已存在则跳过）；job 使用 `permissions: contents: write`。
 - 该 workflow 需要位于默认分支 `main` 才会触发定时任务；`environment: release` 不能配置人工审批，否则定时任务会等待审批。
