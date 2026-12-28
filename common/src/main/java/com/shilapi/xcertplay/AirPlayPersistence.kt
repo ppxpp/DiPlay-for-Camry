@@ -837,12 +837,21 @@ object AirPlayPersistence {
     fun loadMediaBufferMillis(context: Context, wireless: Boolean): Int {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val shared = prefs.getInt(KEY_MEDIA_BUFFER_MS, com.shilapi.xcertplay.media.MediaAudioBuffer.DEFAULT_MILLIS)
-        return if (wireless) {
-            com.shilapi.xcertplay.media.MediaAudioBuffer.sanitizeWireless(shared)
-        } else {
-            // Until wired has its own value, keep the delay saved when one setting covered both transports.
-            com.shilapi.xcertplay.media.MediaAudioBuffer.sanitizeWired(prefs.getInt(KEY_WIRED_MEDIA_BUFFER_MS, shared))
+        if (wireless) return com.shilapi.xcertplay.media.MediaAudioBuffer.sanitizeWireless(shared)
+        // A pre-separate build used 300 ms for both transports. Keep the safe wireless default,
+        // but initialize wired USB with its lower default instead of inheriting that 300 ms delay.
+        if (!prefs.contains(KEY_WIRED_MEDIA_BUFFER_MS)) {
+            val initial = if (shared == com.shilapi.xcertplay.media.MediaAudioBuffer.DEFAULT_MILLIS) {
+                com.shilapi.xcertplay.media.MediaAudioBuffer.WIRED_DEFAULT_MILLIS
+            } else {
+                com.shilapi.xcertplay.media.MediaAudioBuffer.sanitizeWired(shared)
+            }
+            prefs.edit().putInt(KEY_WIRED_MEDIA_BUFFER_MS, initial).apply()
+            return com.shilapi.xcertplay.media.MediaAudioBuffer.sanitizeWired(initial)
         }
+        return com.shilapi.xcertplay.media.MediaAudioBuffer.sanitizeWired(
+            prefs.getInt(KEY_WIRED_MEDIA_BUFFER_MS, com.shilapi.xcertplay.media.MediaAudioBuffer.WIRED_DEFAULT_MILLIS),
+        )
     }
 
     /** CarPlay's buffered music (Apple Music sends ahead over TCP); off by default, applies at reconnect. */

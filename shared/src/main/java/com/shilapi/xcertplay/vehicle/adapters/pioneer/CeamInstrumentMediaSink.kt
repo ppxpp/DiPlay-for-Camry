@@ -3,10 +3,13 @@ package com.shilapi.xcertplay.vehicle.adapters.pioneer
 import com.shilapi.xcertplay.hud.MeterPatch
 import com.shilapi.xcertplay.vehicle.api.InstrumentMediaSink
 import com.shilapi.xcertplay.vehicle.api.NowPlayingSnapshot
+import java.lang.reflect.InvocationTargetException
 
 /** Direct CEAM candidate. No source map changes or invented playlist/progress fields. */
 internal class CeamInstrumentMediaSink(private val report: (String) -> Unit) : InstrumentMediaSink {
     private var failed = false
+    private var consecutiveFailures = 0
+    private var nextRetryAtMillis = 0L
     private var lastText: List<String>? = null
 
     override fun publish(snapshot: NowPlayingSnapshot): Boolean = synchronized(lock) { publishLocked(snapshot) }
@@ -14,6 +17,7 @@ internal class CeamInstrumentMediaSink(private val report: (String) -> Unit) : I
     private fun publishLocked(snapshot: NowPlayingSnapshot): Boolean {
         MeterPatch.onMeterWritten()
         if (failed) return false
+        if (System.currentTimeMillis() < nextRetryAtMillis) return false
         if (snapshot.title.isEmpty()) latestSnapshot = null
         else {
             latestSink = this
@@ -38,24 +42,45 @@ internal class CeamInstrumentMediaSink(private val report: (String) -> Unit) : I
             }
             val controller = controllerType.getMethod("getInstance").invoke(null)
             val accepted = controllerType.getMethod("setAudioIQTInfo", infoType).invoke(controller, info) == true
-            if (accepted) lastText = text
+            if (accepted) {
+                lastText = text
+                consecutiveFailures = 0
+                nextRetryAtMillis = 0L
+            } else {
+                consecutiveFailures++
+                nextRetryAtMillis = System.currentTimeMillis() + retryDelayMillis(consecutiveFailures)
+            }
+            if (!accepted && consecutiveFailures > 1) return false
             report("Vehicle: CEAM song text accepted=$accepted title=${snapshot.title}; display unverified")
-            if (!accepted) failed = true
             accepted
         } catch (error: Exception) {
-            failed = true
-            report("Vehicle: CEAM instrument unavailable ${error.javaClass.simpleName}: ${error.message}")
+            val cause = (error as? InvocationTargetException)?.cause ?: error
+            if (cause is ClassNotFoundException || cause is NoSuchMethodException) failed = true
+            consecutiveFailures++
+            nextRetryAtMillis = System.currentTimeMillis() + retryDelayMillis(consecutiveFailures)
+            if (consecutiveFailures <= 1) {
+                report("Vehicle: CEAM instrument unavailable ${cause.javaClass.simpleName}: ${cause.message}")
+            }
             false
         }
     }
 
+    private fun retryDelayMillis(failures: Int): Long =
+        minOf(60_000L, 1_000L * (1L shl minOf(failures, 6)))
+
     override fun close() = synchronized(lock) {
-        if (lastText != null) publishLocked(NowPlayingSnapshot())
+        if (lastText != null) {
+            failed = false
+            nextRetryAtMillis = 0L
+            publishLocked(NowPlayingSnapshot())
+        }
         if (latestSink === this) {
             latestSink = null
             latestSnapshot = null
         }
         lastText = null
+        consecutiveFailures = 0
+        nextRetryAtMillis = 0L
     }
 
     companion object {
@@ -75,6 +100,8 @@ internal class CeamInstrumentMediaSink(private val report: (String) -> Unit) : I
         /** Clear a failed latch after a meter patch change, then force the meter to redraw. */
         fun resetFailedAndForceRepublish() = synchronized(lock) {
             latestSink?.failed = false
+            latestSink?.consecutiveFailures = 0
+            latestSink?.nextRetryAtMillis = 0L
             val sink = latestSink ?: return@synchronized
             val snapshot = latestSnapshot ?: return@synchronized
             if (snapshot.title.isEmpty()) return@synchronized

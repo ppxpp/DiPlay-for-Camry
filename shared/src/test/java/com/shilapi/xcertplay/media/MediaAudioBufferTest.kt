@@ -78,11 +78,15 @@ class MediaAudioBufferTest {
     }
 
     @Test
-    fun `wireless keeps the classic presets`() {
-        assertEquals(listOf(300, 500, 1000), MediaAudioBuffer.wirelessPresets)
+    fun `wireless offers short presets while keeping the safe default`() {
+        assertEquals(listOf(100, 150, 200, 300, 500, 1000), MediaAudioBuffer.wirelessPresets)
+        assertEquals(100, MediaAudioBuffer.sanitizeWireless(100))
+        assertEquals(150, MediaAudioBuffer.sanitizeWireless(150))
+        assertEquals(200, MediaAudioBuffer.sanitizeWireless(200))
         assertEquals(MediaAudioBuffer.DEFAULT_MILLIS, MediaAudioBuffer.sanitizeWireless(50))
         assertEquals(MediaAudioBuffer.DEFAULT_MILLIS, MediaAudioBuffer.sanitizeWireless(400))
         assertEquals(50, MediaAudioBuffer.sanitizeWired(50))
+        assertEquals(MediaAudioBuffer.WIRED_DEFAULT_MILLIS, MediaAudioBuffer.sanitizeWired(250))
     }
 
     @Test
