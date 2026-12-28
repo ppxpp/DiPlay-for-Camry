@@ -251,6 +251,48 @@ describe("admin mutation keeps derived objects fresh", () => {
     expect("betaAll" in any).toBe(false);
   });
 
+  it("rebuilds an alpha channel without overwriting stable and beta in latest-any", async () => {
+    const stable = manifest("0.4.0", 4000, { enabled: true, mode: "all", notes: "" }, "2026-11-04T00:00:00Z");
+    const alphaPrevious = manifest("0.4.5", 4500, { enabled: false, published: true, mode: "all", notes: "" }, "2026-11-05T00:00:00Z");
+    const alpha = manifest("0.5.0", 5000, { enabled: true, mode: "all", notes: "" }, "2026-11-06T00:00:00Z");
+    const bodies: Record<string, unknown> = {
+      "apps/diplay/android/stable/latest.json": stable,
+      "apps/diplay/android/alpha/latest.json": alpha,
+      "apps/diplay/android/alpha/releases/0.5.0.json": alpha,
+      "apps/diplay/android/alpha/releases/0.4.5.json": alphaPrevious,
+      "apps/diplay/android/stable/latest-all.json": { schemaVersion: 1, manifest: stable },
+    };
+    const writes = new Map<string, unknown>();
+    const env = {
+      META: {
+        get: async (key: string) => {
+          const body = bodies[key];
+          return body ? { key, json: async () => body } : null;
+        },
+        list: async ({ prefix }: { prefix: string }) => ({
+          objects: prefix.includes("/alpha/")
+            ? [`${prefix}0.5.0.json`, `${prefix}0.4.5.json`].map((key) => ({ key }))
+            : [`${prefix}0.4.0.json`].map((key) => ({ key })),
+          truncated: false,
+        }),
+        put: async (key: string, body: string) => { writes.set(key, JSON.parse(body)); },
+      },
+    } as never;
+
+    await rebuildDerived(env, "diplay", "android", "alpha");
+
+    // The current alpha release is never its own fallback pointer.
+    const pointer = writes.get(latestAllKey("diplay", "android", "alpha")) as { manifest: { version: string } | null };
+    expect(pointer.manifest?.version).toBe("0.4.5");
+    expect(writes.has(releasesIndexKey("diplay", "android", "alpha"))).toBe(true);
+    const any = writes.get("apps/diplay/android/latest-any.json") as Record<string, unknown>;
+    // Stable stays in the legacy cross-channel snapshot; alpha never leaks into it.
+    expect((any.stable as { version: string }).version).toBe("0.4.0");
+    expect((any.stableAll as { version: string }).version).toBe("0.4.0");
+    expect("alpha" in any).toBe(false);
+    expect("alphaAll" in any).toBe(false);
+  });
+
   it("never points a full release at itself", async () => {
     const current = manifest("0.4.0", 4000, { enabled: true, mode: "all", notes: "" }, "2026-11-04T00:00:00Z");
     const demoted = manifest("0.3.0", 3000, { enabled: false, published: true, mode: "all", notes: "" }, "2026-11-01T00:00:00Z");

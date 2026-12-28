@@ -2,7 +2,7 @@
 import { onMounted, ref } from 'vue';
 
 type TrustState = 'official' | 'unknown' | 'untrusted';
-type Channel = 'stable' | 'beta';
+type Channel = 'stable' | 'beta' | 'alpha';
 type Severity = 'info' | 'warning' | 'critical';
 type Display = 'ALWAYS' | 'ONCE' | 'ONCE_PER_DAY' | 'ONCE_PER_VERSION';
 type Notice = {
@@ -319,9 +319,10 @@ onMounted(() => {
           </label>
           <label>
             渠道
-            <select v-model="rule.conditions.channels" multiple size="3">
+            <select v-model="rule.conditions.channels" multiple size="4">
               <option value="stable">正式版</option>
               <option value="beta">内测版</option>
+              <option value="alpha">Alpha 版</option>
             </select>
           </label>
           <label>
@@ -428,6 +429,7 @@ onMounted(() => {
           <select v-model="previewChannel">
             <option value="stable">正式版</option>
             <option value="beta">内测版</option>
+            <option value="alpha">Alpha 版</option>
           </select>
         </label>
         <label>versionCode<input v-model.number="previewVersionCode" type="number" min="0" /></label>

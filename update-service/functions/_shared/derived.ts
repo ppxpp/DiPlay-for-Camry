@@ -245,19 +245,27 @@ export async function rebuildDerived(env: Env, appId: string, platform: string, 
       readManifest(env.META, `apps/${appId}/${platform}/stable/latest.json`),
       readManifest(env.META, `apps/${appId}/${platform}/beta/latest.json`),
     ]);
-    const mutated = await rebuildLatestAll(
-      env,
-      appId,
-      platform,
-      channel,
-      channel === "stable" ? stableLive : betaLive,
-    );
-    const otherChannel = channel === "stable" ? "beta" : "stable";
-    const other = await readLatestAll(env.META, appId, platform, otherChannel);
-    const all = channel === "stable" ? { stable: mutated, beta: other } : { stable: other, beta: mutated };
+    // Channels beyond stable/beta (alpha) only rebuild their own pointer; the
+    // latest-any snapshot stays a stable/beta view for clients that cannot
+    // choose a channel.
+    const channelLive = channel === "stable"
+      ? stableLive
+      : channel === "beta"
+        ? betaLive
+        : await readManifest(env.META, `apps/${appId}/${platform}/${channel}/latest.json`);
+    const mutated = await rebuildLatestAll(env, appId, platform, channel, channelLive);
+    const pointerFor = (name: "stable" | "beta"): Promise<StoredManifest | null | undefined> =>
+      name === channel ? Promise.resolve(mutated) : readLatestAll(env.META, appId, platform, name);
+    const [stableAll, betaAll] = await Promise.all([pointerFor("stable"), pointerFor("beta")]);
     await Promise.all([
       rebuildReleasesIndex(env, appId, platform, channel),
-      rebuildLatestAny(env, appId, platform, { stable: stableLive, beta: betaLive }, all),
+      rebuildLatestAny(
+        env,
+        appId,
+        platform,
+        { stable: stableLive, beta: betaLive },
+        { stable: stableAll, beta: betaAll },
+      ),
     ]);
   } catch (error) {
     // Derived objects are an optimisation; never fail the mutation because of them.

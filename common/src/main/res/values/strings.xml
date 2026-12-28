@@ -874,13 +874,16 @@
     <string name="settings_update_channel">Update channel</string>
     <string name="update_channel_stable">Stable</string>
     <string name="update_channel_beta">Beta</string>
+    <string name="update_channel_alpha">Alpha</string>
     <string name="settings_update_beta_warning">Beta updates may be unstable. You can switch back to Stable at any time; an installed beta build is not downgraded.</string>
+    <string name="settings_update_alpha_warning">Alpha updates are early test builds and may be unstable. You can switch back to Stable or Beta at any time; an installed alpha build is not downgraded.</string>
     <string name="settings_update_channel_busy">Finish the current download before switching channels.</string>
     <string name="update_channel_unavailable">No release is available for this channel.</string>
     <string name="update_channel_switch_title">Switch update channel</string>
     <string name="update_channel_switch_discard">Switching channels will discard the downloaded update. Continue?</string>
     <string name="update_channel_switch_confirm">Switch</string>
     <string name="update_available_home_beta">Beta update available · %1$s</string>
+    <string name="update_available_home_alpha">Alpha update available · %1$s</string>
     <string name="update_check">Check for updates</string>
     <string name="update_checking">Checking…</string>
     <string name="update_up_to_date">Up to date (current %1$s)</string>
@@ -897,6 +900,7 @@
     <string name="settings_update_notes_open">View release notes</string>
     <string name="update_available_connection">New version %1$s is available</string>
     <string name="update_available_connection_beta">New beta version %1$s is available</string>
+    <string name="update_available_connection_alpha">New alpha version %1$s is available</string>
     <string name="update_available_connection_action">Tap to upgrade in About</string>
     <string name="update_saved_to">Saved to %1$s</string>
     <string name="backup_title">Back up settings</string>

@@ -5,7 +5,7 @@ import { releaseDisplayName } from '../data/releases.ts';
 import FeedbackPanel from './FeedbackPanel.vue';
 import SecurityPanel from './SecurityPanel.vue';
 
-type Channel = 'stable' | 'beta';
+type Channel = 'stable' | 'beta' | 'alpha';
 type ChannelFilter = 'all' | Channel;
 type AdminTab = 'releases' | 'security' | 'feedback';
 type Management = {
@@ -35,7 +35,7 @@ const authenticated = ref(false);
 const username = ref('');
 const password = ref('');
 const releases = ref<Release[]>([]);
-const currentVersions = ref<Record<Channel, string | null>>({ stable: null, beta: null });
+const currentVersions = ref<Record<Channel, string | null>>({ stable: null, beta: null, alpha: null });
 const message = ref('');
 const busy = ref(false);
 
@@ -58,7 +58,7 @@ async function request(path: string, init: RequestInit = {}) {
 async function load() {
   busy.value = true;
   try {
-    const channels: Channel[] = channel.value === 'all' ? ['stable', 'beta'] : [channel.value];
+    const channels: Channel[] = channel.value === 'all' ? ['stable', 'beta', 'alpha'] : [channel.value];
     const results = await Promise.all(
       channels.map(async (value) => {
         const result = await request(`/api/v1/admin/releases?channel=${value}`);
@@ -70,7 +70,7 @@ async function load() {
       }),
     );
 
-    const nextCurrent: Record<Channel, string | null> = { stable: null, beta: null };
+    const nextCurrent: Record<Channel, string | null> = { stable: null, beta: null, alpha: null };
     const nextReleases: Release[] = [];
     for (const result of results) {
       nextCurrent[result.channel] = result.currentVersion;
@@ -103,6 +103,11 @@ async function load() {
   } finally {
     busy.value = false;
   }
+}
+
+function channelLabel(value: Channel) {
+  if (value === 'stable') return '正式版';
+  return value === 'beta' ? '内测版' : 'Alpha 版';
 }
 
 function setChannel(next: ChannelFilter) {
@@ -341,6 +346,9 @@ onUnmounted(() => {
             <button type="button" :aria-pressed="channel === 'beta'" @click="setChannel('beta')">
               内测版
             </button>
+            <button type="button" :aria-pressed="channel === 'alpha'" @click="setChannel('alpha')">
+              Alpha 版
+            </button>
           </div>
           <p class="release-count">{{ releases.length }} 个版本</p>
         </div>
@@ -400,7 +408,7 @@ onUnmounted(() => {
                       当前版本
                     </span>
                     <span v-if="channel === 'all'" class="tag">
-                      {{ release.channel === 'stable' ? '正式版' : '内测版' }}
+                      {{ channelLabel(release.channel) }}
                     </span>
                   </div>
                   <p class="release-meta">
