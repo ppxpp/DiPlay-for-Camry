@@ -36,6 +36,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     environment: release
+    permissions:
+      contents: write
     env:
       APP_ID: diplay
       PLATFORM: android
@@ -417,6 +419,20 @@ jobs:
           done
           echo "::error::The uploaded manifest did not report ${APP_VERSION}"
           exit 1
+
+      - name: Tag the release
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          TAG="v${APP_VERSION}"
+          if [ -n "$(git ls-remote --tags origin "refs/tags/${TAG}")" ]; then
+            echo "Tag ${TAG} already exists; skipping."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "${TAG}" -m "DiPlay ${APP_VERSION}"
+          git push origin "refs/tags/${TAG}"
+          echo "Tagged ${TAG} at $(git rev-parse HEAD)"
 
       - name: Keep a workflow copy of the release
         uses: actions/upload-artifact@v4
