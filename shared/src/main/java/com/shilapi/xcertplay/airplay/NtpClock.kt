@@ -114,7 +114,9 @@ class NtpClock(
             try {
                 sock.receive(packet)
             } catch (error: Exception) {
-                if (running.get()) continue else return
+                if (!running.get()) return
+                runCatching { Thread.sleep(250L) }
+                continue
             }
             val message = packet.data.copyOf(packet.length)
             val address = packet.address
