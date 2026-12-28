@@ -483,7 +483,15 @@ jobs:
               "$RELEASE_DIR/$APK_NAME" "$CNB_RELEASE_TAG" "$VERSION_NAME" \
               "$RELEASE_DIR/RELEASE_NOTES.md" \
               > "$RUNNER_TEMP/cnb-release.env"
-          cat "$RUNNER_TEMP/cnb-release.env" >> "$GITHUB_ENV"
+          # The script writes shell-quoted KEY='VALUE' lines for `source`; GITHUB_ENV
+          # takes raw values, so unquote them instead of appending the file directly.
+          . "$RUNNER_TEMP/cnb-release.env"
+          : "${DOWNLOAD_URL:?CNB download URL was not reported}"
+          : "${CHECKSUMS_URL:?CNB checksums URL was not reported}"
+          for key in RELEASE_REPO RELEASE_ID RELEASE_TAG ASSET_NAME DOWNLOAD_URL \
+            CHECKSUMS_ASSET_NAME CHECKSUMS_URL FILE_SIZE SHA256; do
+            printf '%s=%s\n' "$key" "${!key}" >> "$GITHUB_ENV"
+          done
 
       - name: Enforce CNB mirror policy
         if: steps.version.outputs.skip != 'true' && steps.cnb.outcome != 'success'
