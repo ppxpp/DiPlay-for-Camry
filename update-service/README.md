@@ -235,6 +235,7 @@ Older clients keep reading `url`, so they move to the mirror without an app upda
 - `CNB_MIRROR_REQUIRED` repository variable: `false` (default) lets a release continue with the
   R2 origin when the CNB upload fails; `true` fails the workflow before the manifest is written.
 - The CNB repository must exist with a `main` branch (Release `target_commitish`).
+- Each attachment upload retries up to 3 times with a 30-minute PUT timeout (`CNB_UPLOAD_ATTEMPTS` / `CNB_UPLOAD_MAX_TIME` override); after the last failure the mirror step fails and, with `CNB_MIRROR_REQUIRED=true`, the whole publish stops.
 - Admin `DELETE` only removes R2 objects; CNB Release attachments stay until removed manually.
 
 ### Restore a release snapshot
