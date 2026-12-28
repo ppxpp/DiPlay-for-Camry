@@ -27,7 +27,7 @@ python3 -m unittest discover -s scripts/tests -p 'test_*.py'
 - 默认只构建签名 Release，上传并验证发布快照。
 - `full_validation` 默认关闭，开启后额外执行 Android 单测和 Debug lint。
 - `deploy_update_site` 默认关闭。网站改动优先运行独立的 `Deploy DiPlay update site`；需要同时部署时再开启此选项。
-- `version_name` 对 alpha/beta 渠道必填（`x.y.z-alpha.NN` 或 `x.y.z-beta.NN`）；stable 使用 `mobile/build.gradle.kts` 中的 `defaultVersionName`（`x.y.z`）。
+- `version_name` 对 alpha/beta 渠道必填（`DiPlay凯美瑞A导航适配版_x.y.z-alpha.NN` 或 `DiPlay凯美瑞A导航适配版_x.y.z-beta.NN`）；stable 使用 `mobile/build.gradle.kts` 中的 `defaultVersionName`（`DiPlay凯美瑞A导航适配版_x.y.z`）。
 - 签名、认证文件、版本号、更新渠道、校验和与上传结果的检查继续执行。手动选择 tag 出包时仍会校验 tag 与 APK 版本的一致性。
 - `Build DiPlay Android TV source APK (diplay)` 默认只打源码验证包；需要重复测试和 lint 时开启 `full_validation`。此包不包含 CarPlay 私有认证资源。
 
@@ -35,9 +35,9 @@ python3 -m unittest discover -s scripts/tests -p 'test_*.py'
 
 | 类型 | 分支 | versionName | versionCode 示例 |
 | --- | --- | --- | --- |
-| alpha | `alpha/x.y.z` | `x.y.z-alpha.NN`（NN 两位，01–99） | `0.6.7-alpha.01` → `6070001` |
-| beta | `beta/x.y.z` | `x.y.z-beta.NN` | `0.6.7-beta.01` → `6075001` |
-| stable | `main` | `x.y.z` | `0.6.7` → `6079000` |
+| alpha | `alpha/x.y.z` | `DiPlay凯美瑞A导航适配版_x.y.z-alpha.NN`（NN 两位，01–99） | `…_0.6.7-alpha.01` → `6070001` |
+| beta | `beta/x.y.z` | `DiPlay凯美瑞A导航适配版_x.y.z-beta.NN` | `…_0.6.7-beta.01` → `6075001` |
+| stable | `main` | `DiPlay凯美瑞A导航适配版_x.y.z` | `…_0.6.7` → `6079000` |
 
 `versionCode` 由 `versionName` 自动推导（`mobile/build.gradle.kts`）：
 
@@ -46,14 +46,14 @@ versionCode = x*100_000_000 + y*1_000_000 + z*10_000 + stage*1_000 + sequence
 stage: alpha=0, beta=5, stable=9；sequence: alpha/beta 的 NN（stable 为 0）
 ```
 
-排序保证 `alpha.01 < alpha.02 < 同版本 beta < 同版本 stable < 下一版本 alpha.01`，且新方案大于旧方案（`0.6.6` 旧值 `6006`）。本地可用 `./gradlew -q :mobile:printVersion -PdiplayVersionName=0.6.7-alpha.01` 查看推导结果；CI 构建时用 `-PdiplayVersionName`（或 `DIPLAY_VERSION_NAME`）传入完整版本名。
+排序保证 `alpha.01 < alpha.02 < 同版本 beta < 同版本 stable < 下一版本 alpha.01`，且新方案大于旧方案（`0.6.6` 旧值 `6006`）。本地可用 `./gradlew -q :mobile:printVersion -PdiplayVersionName=DiPlay凯美瑞A导航适配版_0.6.7-alpha.01` 查看推导结果；CI 构建时用 `-PdiplayVersionName`（或 `DIPLAY_VERSION_NAME`）传入完整版本名。manifest 的 `version` 为去掉前缀的短版本（如 `0.6.7-alpha.01`）。
 
 ### Alpha/Beta 每日构建
 
 `.github/workflows/prerelease-daily.yml` 每天 03:00（Asia/Shanghai，cron `0 19 * * *` UTC）扫描远程 `alpha/x.y.z` 和 `beta/x.y.z` 分支：
 
 - 分支自上次成功构建以来没有新提交时跳过，不出包也不升版本号。
-- 有改动时，按该渠道已有快照计算下一个 `NN`，构建 `-PdiplayUpdateChannel=<channel>`、`-PdiplayVersionName=x.y.z-<channel>.NN` 的签名包。
+- 有改动时，按该渠道已有快照计算下一个 `NN`，构建 `-PdiplayUpdateChannel=<channel>`、`-PdiplayVersionName=DiPlay凯美瑞A导航适配版_x.y.z-<channel>.NN` 的签名包。
 - 上传 APK、校验和与带 `sourceBranch` / `sourceCommit` 的快照后，自动通过 `update-service/scripts/promote-release.mjs` 设为该渠道当前版本（等价于 `/admin/` 的“设为当前版本”）。
 - 快照与公开接口的版本、versionCode、渠道、签名证书都会在同一次运行中校验。
 - 该 workflow 需要位于默认分支 `main` 才会触发定时任务；`environment: release` 不能配置人工审批，否则定时任务会等待审批。

@@ -12,7 +12,7 @@ on:
           - alpha
         default: stable
       version_name:
-        description: versionName override (required for alpha/beta, e.g. 0.6.7-alpha.01)
+        description: versionName override (required for alpha/beta, e.g. DiPlay凯美瑞A导航适配版_0.6.7-alpha.01)
         type: string
         default: ''
       full_validation:
@@ -88,8 +88,8 @@ jobs:
             missing=1
           fi
           if [ "$CHANNEL" = "alpha" ] || [ "$CHANNEL" = "beta" ]; then
-            if ! printf '%s' "$DIPLAY_VERSION_NAME" | grep -Eq "^[0-9]+\.[0-9]+\.[0-9]+-${CHANNEL}\.[0-9]{1,3}$"; then
-              echo "::error::Set version_name like x.y.z-${CHANNEL}.NN for the ${CHANNEL} channel."
+            if ! printf '%s' "$DIPLAY_VERSION_NAME" | grep -Eq "^DiPlay凯美瑞A导航适配版_[0-9]+\.[0-9]+\.[0-9]+-${CHANNEL}\.[0-9]{1,3}$"; then
+              echo "::error::Set version_name like DiPlay凯美瑞A导航适配版_x.y.z-${CHANNEL}.NN for the ${CHANNEL} channel."
               missing=1
             fi
           fi
@@ -253,7 +253,14 @@ jobs:
               exit 1
               ;;
           esac
-          test "$VERSION_NAME" = "$APP_VERSION" || {
+          case "$VERSION_NAME" in
+            "DiPlay凯美瑞A导航适配版_"*) VERSION_SEMVER="${VERSION_NAME#DiPlay凯美瑞A导航适配版_}" ;;
+            *)
+              echo "::error::versionName must start with DiPlay凯美瑞A导航适配版_: $VERSION_NAME"
+              exit 1
+              ;;
+          esac
+          test "$VERSION_SEMVER" = "$APP_VERSION" || {
             echo "::error::versionName '$VERSION_NAME' does not match versionCode $VERSION_CODE ($APP_VERSION)"
             exit 1
           }

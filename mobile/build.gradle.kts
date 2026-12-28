@@ -55,7 +55,7 @@ val requestedVersionName = (providers.gradleProperty("diplayVersionName").orNull
     ?: providers.environmentVariable("DIPLAY_VERSION_NAME").orNull)?.trim()?.takeIf { it.isNotEmpty() }
 
 // The source carries the base x.y.z; CI passes the full prerelease name for alpha/beta builds.
-val defaultVersionName = "0.6.7"
+val defaultVersionName = "DiPlay凯美瑞A导航适配版_0.6.7"
 val baseVersionName = requestedVersionName ?: defaultVersionName
 
 fun updateChannelFor(buildType: String): String =

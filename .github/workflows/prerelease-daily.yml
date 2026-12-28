@@ -102,7 +102,7 @@ jobs:
           HEAD_SHA="$(git rev-parse HEAD)"
           echo "${PRERELEASE_BRANCH} is at commit ${HEAD_SHA}"
           keys="$(aws s3 ls "s3://${R2_META_BUCKET}/${PREFIX}" --endpoint-url "$ENDPOINT" | awk '{print $NF}')"
-          matches="$(printf '%s\n' "$keys" | grep -E "^${BASE_ESCAPED}-${CHANNEL}\\.[0-9]+\\.json$" | sort -V || true)"
+          matches="$(printf '%s\n' "$keys" | grep -E "^DiPlay凯美瑞A导航适配版_${BASE_ESCAPED}-${CHANNEL}\\.[0-9]+\\.json$" | sort -V || true)"
           last="$(printf '%s\n' "$matches" | tail -n 1)"
           if [ -n "$last" ]; then
             last_commit="$(aws s3 cp "s3://${R2_META_BUCKET}/${PREFIX}${last}" - \
@@ -121,7 +121,7 @@ jobs:
             echo "::error::Sequence for ${PRERELEASE_BASE_VERSION}-${CHANNEL} reached 99; start a new version branch."
             exit 1
           fi
-          next_version="${PRERELEASE_BASE_VERSION}-${CHANNEL}.$(printf '%02d' "$next")"
+          next_version="DiPlay凯美瑞A导航适配版_${PRERELEASE_BASE_VERSION}-${CHANNEL}.$(printf '%02d' "$next")"
           echo "PRERELEASE_NEXT_VERSION=${next_version}" >> "$GITHUB_ENV"
           echo "skip=false" >> "$GITHUB_OUTPUT"
           echo "Next prerelease version: ${next_version}"
@@ -230,7 +230,7 @@ jobs:
         run: |
           BRANCH_VERSION="$(./gradlew -q :mobile:printVersion -PdiplaySourceOnly=true -Pdiplay.analytics=none | sed -n 's/^versionName=\([^ ]*\) .*/\1/p')"
           case "$BRANCH_VERSION" in
-            "${PRERELEASE_BASE_VERSION}"|"${PRERELEASE_BASE_VERSION}-alpha".*|"${PRERELEASE_BASE_VERSION}-beta".*) ;;
+            "DiPlay凯美瑞A导航适配版_${PRERELEASE_BASE_VERSION}"|"DiPlay凯美瑞A导航适配版_${PRERELEASE_BASE_VERSION}-alpha".*|"DiPlay凯美瑞A导航适配版_${PRERELEASE_BASE_VERSION}-beta".*) ;;
             *)
               echo "::error::mobile/build.gradle.kts default versionName '$BRANCH_VERSION' does not match branch ${PRERELEASE_BRANCH}"
               exit 1
@@ -327,7 +327,8 @@ jobs:
               exit 1
               ;;
           esac
-          test "$APP_VERSION" = "$VERSION_NAME" || {
+          VERSION_SEMVER="${VERSION_NAME#DiPlay凯美瑞A导航适配版_}"
+          test "$APP_VERSION" = "$VERSION_SEMVER" || {
             echo "::error::versionCode $VERSION_CODE decodes to '$APP_VERSION' but the APK versionName is '$VERSION_NAME'"
             exit 1
           }
