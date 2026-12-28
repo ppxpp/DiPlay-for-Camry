@@ -333,6 +333,8 @@ The workflow uses the `release` GitHub Environment, so secrets can be scoped the
 
 `versionName` is the display version, for example `DiPlay凯美瑞A导航适配版_0.6.7`, `DiPlay凯美瑞A导航适配版_0.6.7-beta.01` or `DiPlay凯美瑞A导航适配版_0.6.7-alpha.01`, and is used for the APK name, asset directory and release snapshot. Builds that reuse a `versionName` overwrite the same release snapshot, so publish each build under a distinct display version. `version` is the short semver form behind the prefix (for example `0.6.7-beta.01`) and is used for git tags. Clients compare `versionCode`, which must increase; the workflows derive it from the version name as `x*100000000 + y*1000000 + z*10000 + stage*1000 + sequence` (alpha=0, beta=5, stable=9). Prerelease branches (`alpha/x.y.z`, `beta/x.y.z`) are built daily by `.github/workflows/prerelease-daily.yml`, which skips branches without new commits, allocates the next `NN`, and automatically promotes the new snapshot to the channel's current version.
 
+Prerelease snapshots also get concise release notes generated from Git: `scripts/ci/prerelease_notes.sh` turns the non-merge commits since the previous snapshot's `sourceCommit` into a short bullet list (it drops `docs`/`ci`/`test`/`build`/`chore`/`style`/`lint` and `scope=ci` commits, strips the conventional prefix and PR numbers, and keeps at most 8 lines / 1200 characters). The same text is written into the snapshot's `management.notes` (served as `releaseNotes`) and the CNB Release body. An admin can still overwrite the notes in `/admin/`.
+
 ## Adding another app
 
 1. Choose a stable `appId` and a channel, for example `usbcheck` / `stable`.

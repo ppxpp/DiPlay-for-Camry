@@ -85,6 +85,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ matrix.branch }}
+          # Full history so the release notes can be generated from the commits since the last snapshot.
+          fetch-depth: 0
 
       - name: Resolve next prerelease version
         id: version
@@ -122,6 +124,9 @@ jobs:
               echo "No new commits since ${last}; skipping the daily build."
               echo "skip=true" >> "$GITHUB_OUTPUT"
               exit 0
+            fi
+            if [ -n "$last_commit" ]; then
+              echo "PRERELEASE_LAST_COMMIT=${last_commit}" >> "$GITHUB_ENV"
             fi
             max_seq="$(printf '%s' "$last" | sed -E "s/^.*-${CHANNEL}\\.([0-9]+)\\.json$/\\1/")"
           else
@@ -393,6 +398,9 @@ jobs:
           APK_SIZE="$(stat -c%s "$RELEASE_DIR/$APK_NAME")"
           ASSET_PREFIX="apps/${APP_ID}/${PLATFORM}/${CHANNEL}/${VERSION_NAME}"
           SOURCE_COMMIT="$(git rev-parse HEAD)"
+          NOTES_TEXT="$(bash scripts/ci/prerelease_notes.sh "${PRERELEASE_LAST_COMMIT:-}")"
+          echo "Release notes (${#NOTES_TEXT} chars):"
+          printf '%s\n' "${NOTES_TEXT:-（无）}"
           jq -n \
             --arg version "$APP_VERSION" \
             --arg versionName "$VERSION_NAME" \
@@ -400,6 +408,7 @@ jobs:
             --arg publishedAt "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
             --arg sourceBranch "$PRERELEASE_BRANCH" \
             --arg sourceCommit "$SOURCE_COMMIT" \
+            --arg notes "$NOTES_TEXT" \
             --arg name "$APK_NAME" \
             --arg key "$ASSET_PREFIX/$APK_NAME" \
             --arg checksumsKey "$ASSET_PREFIX/SHA256SUMS.txt" \
@@ -414,7 +423,7 @@ jobs:
               mandatory: false,
               sourceBranch: $sourceBranch,
               sourceCommit: $sourceCommit,
-              management: { enabled: false, mode: "all", notes: "" },
+              management: { enabled: false, mode: "all", notes: $notes },
               artifacts: [{
                 name: $name,
                 arch: "universal",
@@ -425,7 +434,13 @@ jobs:
               }]
             }' > "$RELEASE_DIR/${VERSION_NAME}.json"
           {
-            printf 'DiPlay 凯美瑞A导航适配版 %s\n\n' "$APP_VERSION"
+            printf '## 更新内容\n\n'
+            if [ -n "$NOTES_TEXT" ]; then
+              printf '%s\n' "$NOTES_TEXT"
+            else
+              printf '本次更新以内部构建与文档调整为主。\n'
+            fi
+            printf '\n---\n\n'
             printf -- '- versionName: %s\n' "$VERSION_NAME"
             printf -- '- versionCode: %s\n' "$VERSION_CODE"
             printf -- '- branch: %s\n' "$PRERELEASE_BRANCH"
