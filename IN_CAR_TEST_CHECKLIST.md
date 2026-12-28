@@ -1,12 +1,20 @@
 # 下次上车实测验证清单
 
 - 分支：`feature/070`
-- 基线：`origin/feature/070`（`243b9b5bf`，合并 PR #77 后）
-- 已包含：PR #76（`07b8a11b3`）、PR #77（`243b9b5bf`）
+- 基线：`origin/feature/070`（`556fad919`）
+- 已包含：PR #76（`07b8a11b3`）、PR #77（`243b9b5bf`），以及本次新增的 6 个修复提交：
+  - `cd9a3c170` 启动门禁、断线重连与会话恢复（`reconnectAfterLoss`、重连退避/上限、`adopt` 限次、开机连接模式）
+  - `13f1a9ba1` 有线启动：NCM 链路 18s 仍未打开时重发启动请求
+  - `73fcf32aa` 音频：恢复无线短缓冲档位、USB 默认 100ms、仪表媒体瞬时失败指数退避重试
+  - `000237913` HUD：首个导航输出被拒按 120ms×25 重试，filter ready 立即刷新
+  - `f380c7279` 播放：Freescale no-reorder 回退只作用于当前会话
+  - `556fad919` AirPlay：NTP 接收失败后退避 250ms，不再空转
 - 日期：2026-12-28
-- 范围：连接速度优化、设备切换、USB 拔出切无线、方向盘 `key_manager` 直连（切歌/电话/Siri/播放暂停/提示音）、仪表歌曲显示 + 0152 补丁 + 音源图标、HUD 导航、桌面卡片状态/导航目的地/距离精度、AP 断开与 CarPlay 断开走 reconnectAfterLoss 重连、蓝牙重连修复。
+- 范围：连接速度优化、设备切换、USB 拔出切无线、方向盘 `key_manager` 直连（切歌/电话/Siri/播放暂停/提示音）、仪表歌曲显示 + 0152 补丁 + 音源图标、HUD 导航、桌面卡片状态/导航目的地/距离精度、AP 断开与 CarPlay 断开走 reconnectAfterLoss 重连、蓝牙重连修复、音频缓冲档位、启动门禁对齐。
 
 > 本轮已修复并合入：H1 拔线自动重连、H2 并行 bootstrap latch 释放、M1 会话闸门复位、M2 手动断开保护、M3 开机标识 boot_id、M7/L1 死代码清理、L2 取消回滚、L4 开机探测原子标志、L5 写盘 apply、L7 BT 早失败短路；方向盘 onWheelKey 必填 / downTime<=0 不去重 / 注册二次校验 / 计数按会话 / stale 日志；HUD 无 type 帧字段合并；桌面卡片与导航距离显示；AP/蓝牙断开走 reconnectAfterLoss 重连及 CarPlay 启动后蓝牙重连修复。
+>
+> 本次（`556fad919` 起）新增修复：断线重连统一走 `reconnectAfterLoss`（session/AP/transport 丢失不再直接回桌面）、通用重连退避上限 12 次、后台会话 adopt 上限 60 次×500ms；开机自动连接遵循已保存的默认连接模式、开机 Intent/root 预热对齐、首次无线会话后不再自动开启开机自启；有线 18s 未开链路重发启动请求；无线音乐缓冲档位 100/150/200/300/500/1000、USB 默认 100ms；仪表媒体瞬时失败指数退避重试；HUD 首次输出重试；Freescale no-reorder 回退按会话；NTP 接收退避。
 >
 > 仍需实车/参考确认或决策的项已在下文标注 ⚠️。root card-logo 注入当前由 `PioneerCardLogoHelper` 的 `RUNTIME_COMPATIBILITY_VERIFIED=false` 主动禁用，本轮以桌面卡片广播 UI 为验收对象，不以 root logo 注入为通过条件。
 
@@ -27,7 +35,7 @@
 - APK：`mobile/build/outputs/apk/debug/mobile-debug.apk`
 - 包名：`com.gtmc.app.fengyunyx.b819`
 - 版本：`versionCode=6006`，`versionName=DiPlay凯美瑞A导航适配版_0.6.6-beta`
-- APK SHA-256：`f045086affa00bb0e0cfa14338acaab13e94e69620ca6a0a42d80a6b5c2d8dbe`
+- APK SHA-256：`02e4edcf4464994365d3ef84f962c3ef8beb8615549cfe7c02e5bb24aed0a50a`（构建自 `556fad919`）
 - 签名证书：`CN=CarPlay Local, OU=Dev, O=Local, L=Local, ST=Local, C=CN`
 - 签名证书 SHA-256：`bd533a880399f5bf12cd72dcca6714bb634f92ada3dc6ba00492ced71020d7c6`
 - APK 已内置：`assets/offline-mfi/identity.pk8`、`assets/offline-mfi/certificate.p7b`、HUD injector/host 与 `pioneer-card-logo.js`。
@@ -83,6 +91,7 @@ adb logcat -v threadtime \
 | B2 | 拔线后 0.8s 内重新插回 | 保持有线，不切无线 |
 | B3 | 仅充电（未投屏）的 iPhone 拔线 | 不触发切无线（M1） |
 | B4 | 会话已结束很久后拔线 | 不触发切无线（M1） |
+| B5 | 有线连接时 iPhone 超过 18s 仍未打开 NCM 链路 | 18s 后自动重发一次启动请求（不用等 60s watchdog，也无需手点重试）；日志见重发记录 |
 
 ## C. 手动断开保护（M2）
 
@@ -106,6 +115,9 @@ adb logcat -v threadtime \
 | D4 ⚠️ | 车内有已配对的安卓手机/耳机 | 开机选机不把它们当 iPhone（M5 过滤） |
 | D5 | 设置主动切换到另一部 iPhone | 切换成功；中途取消无异常回滚 IPC 干扰下次连接（L2） |
 | D6 | 重启车机后再开机 | “本次在场”集合重新计算，不把上次开机的手机误判在场（M3） |
+| D7 | 开机自动连接模式 | 遵循「默认连接模式」保存值（无线/有线），`boot_auto` 不再强制无线 |
+| D8 | 开机启动 Intent / AP 预热 | 启动 Intent 为 `MAIN/LAUNCHER`；Pioneer 用 `REORDER_TO_FRONT`；`SURFACE_SETTLE_MILLIS` 300ms；AP 预热前先起 `PioneerRootSession`（日志 `CAMRY_WIRELESS phase=BOOT_GATE_OPENED`） |
+| D9 | 首次无线会话之后 | 不再自动把「开机自启」置为开启（`auto_start_after_first_wireless_session` 不再写入） |
 
 ## E. 方向盘按键（key_manager 直连）
 
@@ -137,6 +149,8 @@ adb logcat -v threadtime \
 | F2 | 0152 补丁开/关 | 行为符合预期；失败重试/放弃逻辑正常（`DiPlay-MeterSong`/`meterpatch`） |
 | F3 | 音源图标选择 none/iqt/ipod/music | 切换后图标正确 |
 | F4 ⚠️ | 方控按键触发歌曲显示/切换常显 | **决策项**：`keyShow/togglePersist` 目前未接线；需定“接哪个键 / 删除” |
+| F5 | 仪表歌曲发送瞬时失败后恢复 | 失败按 1s→2s→4s…≤60s 指数退避重试；恢复后继续显示（不再一次失败就永久停用）；日志 `Vehicle: CEAM song text accepted=…` / `CEAM instrument unavailable …` |
+| F6 | 仪表媒体 sink 永久不可用（缺 CEAM 类/方法） | 立即停用且不再反复重试（一次日志即可），不影响其它功能 |
 
 ## G. HUD 导航
 
@@ -147,6 +161,7 @@ adb logcat -v threadtime \
 | G3 ⚠️ | 转弯/复杂路口/直行 | 提前量与图标正确；**核对方向 int 码与原车图标一致**（左/右/掉头/环岛出口编号/左舵右舵） |
 | G4 | 角度/路口信息（0x5202 TLV 9/11） | 环岛出口、匝道方向显示正确 |
 | G5 | 导航结束/退出 | 仪表正确清屏，不残留 |
+| G6 | 首个导航输出被拒 / HUD 未就绪 | 120ms 间隔重试最多 25 次（≈3s）；`HUD_STATUS` ready 反馈后立即重刷（`DiPlay-Pioneer-Navi` / `DiPlay-HudFilter` 日志可见） |
 
 ## H. 稳定性 / 回归
 
@@ -158,6 +173,8 @@ adb logcat -v threadtime \
 | H2 | 反复断连/重连、退后台/回前台 | 方控/仪表/HUD 状态正确恢复 |
 | H3 | 非先锋车型（如 BYD）回归 | 本次先锋改动不影响其原有方控/仪表逻辑 |
 | H4 ⚠️ | 对照参考 APK：M6（apModeReady/OEM policy 落盘）、M8（轮询提速） | 重启后 AP 频段/模式保持；连接耗时/失败率不劣化 |
+| H5 | 视频解码异常后重连 | 仅当前会话关闭 Freescale no-reorder 对比，下一个会话重新尝试；不出现跨会话残留 override |
+| H6 | NTP 接收错误（网络抖动） | 失败后 250ms 退避再继续接收，不再空转（无 CPU 飙升 / 高频日志刷屏） |
 
 ## I. 桌面卡片 / 断线重连 / 蓝牙重连（PR #77 重点）
 
@@ -176,6 +193,16 @@ adb logcat -v threadtime \
 | I8 | Pioneer 串口启动返回 `-104` | 自动清理串口、重新确认目标 profile、重新注册并重试；最终成功或给出明确错误，不应卡死；日志可见 `Pioneer serial startCandidate result=[-104]` |
 | I9 | 开机/包替换后进入桌面，再进 DiPlay 返回桌面 | `PioneerCardStartupService` 正常启动；授予 Usage Access 时返回桌面触发一次卡片刷新（1.5s 防抖）；无权限时记录 `DiPlay-PioneerCard: Desktop detection requires usage access` 且不崩溃 |
 | I10 ⚠️ | 反复返回桌面 / 锁屏 / 切换应用 / 导航刷新 | 卡片刷新不刷屏、不卡顿；观察 `NavigationWidgetUpdater` 启动窗口后的刷新频率（由 `CarPlayGlance` 变化触发） |
+| I11 | 断线重连退避与上限 | 重连延迟 2s×2^n（上限 30s）；通用重连最多 12 次，耗尽后停止并显示 Retry；日志 `retrying in <ms>` / `generic reconnect budget exhausted` |
+| I12 | 后台会话被前台 Activity 接管 | 最多 60 次 × 500ms（30s）重试 adopt；成功继续，超时日志 `adopt background session gave up after 60 retries` |
+
+## J. 音频缓冲 / 播放（本次新增）
+
+| # | 操作 | 预期 |
+|---|---|---|
+| J1 | 设置 → 声音 → 音乐缓冲（无线） | 档位为 100/150/200/300/500/1000 ms（默认仍 300）；切档后保存并在下次连接生效 |
+| J2 | 首次用 USB 有线（未手动改过音乐缓冲） | 音乐缓冲（USB）初始化为 100ms（`WIRED_DEFAULT_MILLIS`），不再继承无线 300ms |
+| J3 | 短缓冲档（100/150/200）实播 | 低延迟生效；弱 Wi-Fi 下可能更易 underrun，记录现象即可（与 0.6.6 行为一致） |
 
 ## 实测后需反馈的现象
 
@@ -186,6 +213,10 @@ adb logcat -v threadtime \
 - I5/I6 断开后未走 `reconnectAfterLoss`、旧会话残留、AP 广播未触发或 `AP_STATION_COUNT` 探测异常。
 - I7 蓝牙重连后 CarPlay 仍无法连接、误跳转或没有失败提示。
 - I8 `-104` 重试仍未成功或出现串口状态机异常。
+- G6 HUD 首次输出重试无效 / 一直不刷新。
+- I11 重连退避/上限异常（无限重连、过早放弃、无 Retry 按钮）。
+- I12 后台会话 adopt 超时（30s）仍未接管。
+- J1/J2 缓冲档位缺失或默认值不对；F5 仪表歌曲失败后不恢复；H5/H6 出现跨会话残留或空转。
 - 其它任何失败项：附对应 logcat 片段和复现步骤，便于按参考逻辑精修。
 
 ## 本轮刻意未改（需参考 / 实车 / 决策）
