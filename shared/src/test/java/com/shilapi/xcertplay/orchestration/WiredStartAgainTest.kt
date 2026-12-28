@@ -13,8 +13,11 @@ class WiredStartAgainTest {
     private fun decide(now: Long, opened: Long?, active: Boolean = false, tried: Boolean = false, sent: Long = 0) =
         WiredStartAgain.decide(now, sent, opened, active, tried)
 
-    @Test fun nothingHappensWhileTheIphoneKeepsTheLinkClosed() {
-        assertEquals(StartAgain.WAIT, decide(now = 40 * second, opened = null))
+    @Test fun anIphoneThatKeepsTheLinkClosedIsAskedAgainBeforeTheWatchdog() {
+        assertEquals(StartAgain.WAIT, decide(now = 17 * second, opened = null))
+        assertEquals(StartAgain.SEND, decide(now = 18 * second, opened = null))
+        assertEquals(StartAgain.SEND, decide(now = 40 * second, opened = null))
+        assertTrue(WiredStartAgain.NO_LINK_SIGNAL_RESEND_MILLIS < WiredStartWatchdog.TIMEOUT_MILLIS)
     }
 
     @Test fun anIphoneThatStaysSilentOnTheOpenedLinkIsAskedAgain() {

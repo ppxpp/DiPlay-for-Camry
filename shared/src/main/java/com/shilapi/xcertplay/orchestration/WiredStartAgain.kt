@@ -21,6 +21,9 @@ internal object WiredStartAgain {
     /** How long it may stay silent after the request on a link that was open first: past its own 7 s of attempts. */
     const val OPEN_LINK_QUIET_MILLIS = 10_000L
 
+    /** How long a link that never opened may stay silent before the request is repeated. */
+    const val NO_LINK_SIGNAL_RESEND_MILLIS = 18_000L
+
     fun decide(
         nowNanos: Long,
         startSentAtNanos: Long,
@@ -29,7 +32,7 @@ internal object WiredStartAgain {
         connectionAttemptSinceLinkOpened: Boolean,
     ): StartAgain = when {
         sessionActive || connectionAttemptSinceLinkOpened -> StartAgain.DONE
-        linkOpenedAtNanos == null -> StartAgain.WAIT
+        linkOpenedAtNanos == null -> askAfter(nowNanos - startSentAtNanos, NO_LINK_SIGNAL_RESEND_MILLIS)
         linkOpenedAtNanos - startSentAtNanos < 0 -> askAfter(nowNanos - startSentAtNanos, OPEN_LINK_QUIET_MILLIS)
         else -> askAfter(nowNanos - linkOpenedAtNanos, QUIET_MILLIS)
     }
