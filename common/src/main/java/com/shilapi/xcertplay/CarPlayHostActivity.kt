@@ -251,6 +251,7 @@ open class CarPlayHostActivity : ComponentActivity() {
     private var feedbackButton: DiPlayButton? = null
     private var wifiRecoveryButton: View? = null
     private var reconnectAttempts = 0
+    private var adoptRetries = 0
     private val siriKey = WheelSiriKey()
     private val siriKeyPresses = WheelKeyPresses()
     private val mediaKeyPresses = WheelKeyPresses()
@@ -6273,7 +6274,9 @@ open class CarPlayHostActivity : ComponentActivity() {
                                 runOnUiThread {
                                     if (generation != apDisconnectGeneration || activeAirPlaySession !== session ||
                                         controllerGeneration != restartGeneration || shuttingDown.get()) return@runOnUiThread
-                                    returnToDesktopAfterDisconnect("Pioneer AP has no associated stations")
+                                    stopApDisconnectMonitor()
+                                    CarPlayBackgroundSession.disconnected = true
+                                    reconnectAfterLoss("Pioneer AP has no associated stations")
                                 }
                             } catch (failure: Exception) {
                                 appendLog("AP disconnect confirmation unavailable; keeping CarPlay session: ${failure.message}")
@@ -6311,7 +6314,6 @@ open class CarPlayHostActivity : ComponentActivity() {
                     } else clearIphoneCornerMask()
                     CarPlayBackgroundSession.active = true
                     CarPlayBackgroundSession.disconnected = false
-                    enableAutoStartAfterFirstWirelessSession()
                     sessionActiveAtMillis = SystemClock.elapsedRealtime()
                     if (wirelessEnabled) {
                         DiPlayPreferences.phoneAddress(this@CarPlayHostActivity)?.let { address ->
@@ -6325,7 +6327,6 @@ open class CarPlayHostActivity : ComponentActivity() {
                     showConnectionHelp(null)
                     callPopupSessionReady = true
                     updateCallPopupGuard()
-                    reconnectAttempts = 0
                     logThemeState(ThemeModeDiagnostics.Source.SESSION_ACTIVE, resources.configuration)
                     syncAirPlayDarkMode(ThemeModeDiagnostics.Source.SESSION_ACTIVE)
                     ensureClusterPresentation()
@@ -6378,13 +6379,8 @@ open class CarPlayHostActivity : ComponentActivity() {
                         return@runOnUiThread
                     }
                     if (controllerGeneration != restartGeneration || startupRetryStopped) return@runOnUiThread
-                    if (active != null && com.shilapi.xcertplay.pioneer.PioneerUsbPolicy.matchesDevice()) {
-                        returnToDesktopAfterDisconnect("AirPlay session ended")
-                        return@runOnUiThread
-                    }
                     startupRetryBudget.disconnected()
                     activeAirPlaySession = null
-                    sessionActiveAtMillis = 0L
                     clusterSurface?.let { sink?.clearSurface(SCREEN_TYPE_ALT, it) }
                     clearIphoneCornerMask()
                     CarPlayBackgroundSession.active = false
@@ -6407,10 +6403,6 @@ open class CarPlayHostActivity : ComponentActivity() {
                 if (activeAirPlaySession != null) stopApDisconnectMonitor()
                 runOnUiThread {
                     if (controllerGeneration != restartGeneration || startupRetryStopped) return@runOnUiThread
-                    if (activeAirPlaySession != null && com.shilapi.xcertplay.pioneer.PioneerUsbPolicy.matchesDevice()) {
-                        returnToDesktopAfterDisconnect("CarPlay transport error: $message")
-                        return@runOnUiThread
-                    }
                     callPopupSessionReady = false
                     updateCallPopupGuard()
                     startupRetryBudget.disconnected()
@@ -6432,6 +6424,7 @@ open class CarPlayHostActivity : ComponentActivity() {
                     }
                     activeScreenStreamTypes.clear()
                     ClusterActivityOutput.setStreamActive(false)
+                    CarPlayBackgroundSession.disconnected = true
                     setConnectionStage(R.string.transport_error_reconnecting)
                     appendLog("CarPlay transport error: $message; reconnecting from scratch")
                     reconnectAfterLoss("CarPlay transport error: $message")
@@ -6471,23 +6464,6 @@ open class CarPlayHostActivity : ComponentActivity() {
                 }
             }
         }
-
-    private fun enableAutoStartAfterFirstWirelessSession() {
-        if (!wirelessEnabled || !DiPlayPreferences.autoConnectWireless(this)) return
-        val preferences = getSharedPreferences("diplay", MODE_PRIVATE)
-        DiPlayPreferences.phoneAddress(this)?.let { address ->
-            preferences.edit().putString("last_successful_wireless_phone", address)
-                .putString("last_successful_wireless_phone_name", DiPlayPreferences.phoneName(this)).apply()
-        }
-        if (preferences.getBoolean("auto_start_after_first_wireless_session", false)) return
-        if (!preferences.edit()
-                .putBoolean("auto_connect", true)
-                .putBoolean("auto_start_after_first_wireless_session", true)
-                .commit()) return
-        autoStartOnBoot = true
-        AirPlayPersistence.saveAutoStartOnBoot(this, true)
-        appendLog("Automatic startup connection enabled after first wireless CarPlay session")
-    }
 
     private fun createStatusReporter(
         controllerGeneration: Int,
@@ -7200,9 +7176,19 @@ open class CarPlayHostActivity : ComponentActivity() {
     private fun maybeStartCarPlay() {
         if (shuttingDown.get() || pendingVehicleTeardown != null) return
         if (CarPlayBackgroundSession.hasSession() && !CarPlayBackgroundSession.isOwner(this)) {
-            if (!adoptBackgroundSession()) mainHandler.postDelayed({ maybeStartCarPlay() }, 500)
+            if (adoptBackgroundSession()) {
+                adoptRetries = 0
+                return
+            }
+            adoptRetries += 1
+            if (adoptRetries <= MAX_ADOPT_RETRIES) {
+                mainHandler.postDelayed({ maybeStartCarPlay() }, 500)
+            } else {
+                appendLog("adopt background session gave up after $adoptRetries retries")
+            }
             return
         }
+        adoptRetries = 0
         if (controller == null && adoptBackgroundSession()) return
         // The video view is chosen once per activity; a changed Smooth video or Direct video output
         // setting needs a new one.
@@ -7333,6 +7319,21 @@ open class CarPlayHostActivity : ComponentActivity() {
             appendLog("wireless startup recovery stopped generation=$restartGeneration reason=$startupFailure retries=${startupRetryBudget.retries}")
             return
         }
+        if (sessionActiveAtMillis > 0) {
+            if (SystemClock.elapsedRealtime() - sessionActiveAtMillis > WirelessStartupPolicy.STABLE_SESSION_MILLIS) {
+                reconnectAttempts = 0
+            }
+        }
+        sessionActiveAtMillis = 0L
+        if (startupFailure == null && reconnectAttempts >= MAX_GENERIC_RECONNECT_ATTEMPTS) {
+            startupRetryStopped = true
+            ConnectionAnalytics.failed(connectionAnalyticsProgress)
+            connectionProgressPanel.failed()
+            startupRetryButton?.visibility = View.VISIBLE
+            setConnectionStage(reason, englishReason)
+            appendLog("generic reconnect budget exhausted attempts=$reconnectAttempts reason=$reason")
+            return
+        }
         reconnectScheduled = true
         ConnectionAnalytics.retry(connectionAnalyticsProgress)
         connectionProgressPanel.retrying()
@@ -7420,24 +7421,32 @@ open class CarPlayHostActivity : ComponentActivity() {
         val diagnosticLog = sessionLog
         teardownExecutor.execute {
             val started = System.nanoTime()
-            if (automaticRetry && wirelessEnabled) oldController?.preserveWirelessApForRestart()
-            closeRetiringController(oldController)
-            val completed = when {
-                oldController == null -> true
-                oldController.requiresCompleteTeardownBeforeRestart -> oldController.awaitClosedForRestart(
-                    if (oldController.isWiredTransport) WIRED_RESTART_CLOSE_TIMEOUT_MILLIS else CONTROLLER_CLOSE_TIMEOUT_MILLIS,
-                ) { shuttingDown.get() || generation != restartGeneration }
-                else -> oldController.awaitClosed(
-                    if (oldController.isWiredTransport) WIRED_RESTART_CLOSE_TIMEOUT_MILLIS else CONTROLLER_CLOSE_TIMEOUT_MILLIS,
-                )
+            if (automaticRetry && wirelessEnabled) {
+                runCatching { oldController?.preserveWirelessApForRestart() }
+                    .onFailure { appendLog("Restart teardown failed: ${it.javaClass.simpleName}: ${it.message}") }
             }
+            runCatching { closeRetiringController(oldController) }
+                .onFailure { appendLog("Restart controller cleanup failed: ${it.javaClass.simpleName}: ${it.message}") }
+            val completed = runCatching {
+                when {
+                    oldController == null -> true
+                    oldController.requiresCompleteTeardownBeforeRestart -> oldController.awaitClosedForRestart(
+                        if (oldController.isWiredTransport) WIRED_RESTART_CLOSE_TIMEOUT_MILLIS else CONTROLLER_CLOSE_TIMEOUT_MILLIS,
+                    ) { shuttingDown.get() || generation != restartGeneration }
+                    else -> oldController.awaitClosed(
+                        if (oldController.isWiredTransport) WIRED_RESTART_CLOSE_TIMEOUT_MILLIS else CONTROLLER_CLOSE_TIMEOUT_MILLIS,
+                    )
+                }
+            }.onFailure { appendLog("Restart teardown wait failed: ${it.javaClass.simpleName}: ${it.message}") }
+                .getOrDefault(false)
             AsyncDiagnosticLog.append(
                 diagnosticLog,
                 "${CarPlayController.CONNECTION_DIAGNOSTIC_PREFIX} generation=$generation " +
                     "restart teardownWaitCompleted=$completed " +
                     "elapsedMs=${((System.nanoTime() - started) / 1_000_000L).coerceAtLeast(0)}",
             )
-            oldSink?.let(::closeRetiringSink)
+            runCatching { oldSink?.let(::closeRetiringSink) }
+                .onFailure { appendLog("Restart sink cleanup failed: ${it.javaClass.simpleName}: ${it.message}") }
             runOnUiThread {
                 if (completed && pendingVehicleTeardown === oldController) pendingVehicleTeardown = null
                 if (!shuttingDown.get() && generation == restartGeneration) {
@@ -7735,31 +7744,6 @@ open class CarPlayHostActivity : ComponentActivity() {
         }
     }
 
-    private fun returnToDesktopAfterDisconnect(reason: String) {
-        if (shuttingDown.get() || !CarPlayBackgroundSession.isOwner(this)) return
-        appendLog("Disconnected; returning to desktop: $reason")
-        startupRetryStopped = true
-        activeAirPlaySession = null
-        CarPlayBackgroundSession.active = false
-        CarPlayBackgroundSession.disconnected = true
-        com.shilapi.xcertplay.glance.CarPlayGlance.setConnected(false)
-        activeScreenStreamTypes.clear()
-        ClusterActivityOutput.setStreamActive(false)
-        shutdown(terminateProcess = false, reason = reason)
-        startActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-        runCatching {
-            val activityManager = getSystemService(android.content.Context.ACTIVITY_SERVICE) as android.app.ActivityManager
-            activityManager.appTasks.forEach { task ->
-                val info = task.taskInfo ?: return@forEach
-                if (info.id != taskId && info.baseIntent.component?.packageName == packageName) {
-                    task.finishAndRemoveTask()
-                }
-            }
-        }.onFailure { appendLog("DiPlay task cleanup failed: ${it.message}") }
-        finishAndRemoveTask()
-    }
-
     private fun disconnectSession() {
         if (shuttingDown.get()) return
         if (!CarPlayBackgroundSession.hasSession()) return
@@ -7801,15 +7785,23 @@ open class CarPlayHostActivity : ComponentActivity() {
         discardLastPicture()
         Log.i(TAG, "shutdown reason=$reason terminateProcess=$terminateProcess")
         teardownExecutor.execute {
-            closeRetiringController(oldController)
-            val clean = oldController?.awaitClosed(CONTROLLER_CLOSE_TIMEOUT_MILLIS) ?: true
-            oldSink?.let(::closeRetiringSink)
-            airPlayCommandExecutor.shutdown()
+            runCatching { closeRetiringController(oldController) }
+                .onFailure { appendLog("shutdown controller cleanup failed: ${it.javaClass.simpleName}: ${it.message}") }
+            val clean = runCatching {
+                oldController?.awaitClosed(CONTROLLER_CLOSE_TIMEOUT_MILLIS) ?: true
+            }.onFailure { appendLog("shutdown teardown wait failed: ${it.javaClass.simpleName}: ${it.message}") }
+                .getOrDefault(false)
+            runCatching { oldSink?.let(::closeRetiringSink) }
+                .onFailure { appendLog("shutdown sink cleanup failed: ${it.javaClass.simpleName}: ${it.message}") }
+            runCatching { airPlayCommandExecutor.shutdown() }
+                .onFailure { appendLog("shutdown command executor failed: ${it.message}") }
             if (terminateProcess) {
-                applicationContext.stopService(Intent(applicationContext, CarPlayVpnService::class.java))
+                runCatching { applicationContext.stopService(Intent(applicationContext, CarPlayVpnService::class.java)) }
+                    .onFailure { appendLog("shutdown VPN service failed: ${it.message}") }
             }
             Log.i(TAG, "shutdown complete clean=$clean")
-            applicationContext.stopService(Intent(applicationContext, DiPlaySessionService::class.java))
+            runCatching { applicationContext.stopService(Intent(applicationContext, DiPlaySessionService::class.java)) }
+                .onFailure { appendLog("shutdown session service failed: ${it.message}") }
             teardownExecutor.shutdown()
             mainHandler.post { completion() }
             if (terminateProcess) {
@@ -8679,6 +8671,8 @@ open class CarPlayHostActivity : ComponentActivity() {
         const val CONFIGURATION_POLL_INTERVAL_MILLIS = 2_000L
         const val RECONNECT_DELAY_MILLIS = 2_000L
         const val IAP_TUNNEL_RECONNECT_DELAY_MILLIS = 15_000L
+        const val MAX_GENERIC_RECONNECT_ATTEMPTS = 12
+        const val MAX_ADOPT_RETRIES = 60
         const val CONTROLLER_CLOSE_TIMEOUT_MILLIS = 4_000L
         const val WIRED_RESTART_CLOSE_TIMEOUT_MILLIS = 20_000L
         const val AUDIO_CAPTURE_MARKER = "audio-capture.enabled"

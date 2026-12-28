@@ -4,9 +4,9 @@
 - 基线：`origin/feature/070`（`243b9b5bf`，合并 PR #77 后）
 - 已包含：PR #76（`07b8a11b3`）、PR #77（`243b9b5bf`）
 - 日期：2026-12-28
-- 范围：连接速度优化、设备切换、USB 拔出切无线、方向盘 `key_manager` 直连（切歌/电话/Siri/播放暂停/提示音）、仪表歌曲显示 + 0152 补丁 + 音源图标、HUD 导航、桌面卡片状态/导航目的地/距离精度、AP 断开与 CarPlay 断开回桌面、蓝牙重连修复。
+- 范围：连接速度优化、设备切换、USB 拔出切无线、方向盘 `key_manager` 直连（切歌/电话/Siri/播放暂停/提示音）、仪表歌曲显示 + 0152 补丁 + 音源图标、HUD 导航、桌面卡片状态/导航目的地/距离精度、AP 断开与 CarPlay 断开走 reconnectAfterLoss 重连、蓝牙重连修复。
 
-> 本轮已修复并合入：H1 拔线自动重连、H2 并行 bootstrap latch 释放、M1 会话闸门复位、M2 手动断开保护、M3 开机标识 boot_id、M7/L1 死代码清理、L2 取消回滚、L4 开机探测原子标志、L5 写盘 apply、L7 BT 早失败短路；方向盘 onWheelKey 必填 / downTime<=0 不去重 / 注册二次校验 / 计数按会话 / stale 日志；HUD 无 type 帧字段合并；桌面卡片与导航距离显示；AP/蓝牙断开回桌面及 CarPlay 启动后蓝牙重连修复。
+> 本轮已修复并合入：H1 拔线自动重连、H2 并行 bootstrap latch 释放、M1 会话闸门复位、M2 手动断开保护、M3 开机标识 boot_id、M7/L1 死代码清理、L2 取消回滚、L4 开机探测原子标志、L5 写盘 apply、L7 BT 早失败短路；方向盘 onWheelKey 必填 / downTime<=0 不去重 / 注册二次校验 / 计数按会话 / stale 日志；HUD 无 type 帧字段合并；桌面卡片与导航距离显示；AP/蓝牙断开走 reconnectAfterLoss 重连及 CarPlay 启动后蓝牙重连修复。
 >
 > 仍需实车/参考确认或决策的项已在下文标注 ⚠️。root card-logo 注入当前由 `PioneerCardLogoHelper` 的 `RUNTIME_COMPATIBILITY_VERIFIED=false` 主动禁用，本轮以桌面卡片广播 UI 为验收对象，不以 root logo 注入为通过条件。
 
@@ -159,7 +159,7 @@ adb logcat -v threadtime \
 | H3 | 非先锋车型（如 BYD）回归 | 本次先锋改动不影响其原有方控/仪表逻辑 |
 | H4 ⚠️ | 对照参考 APK：M6（apModeReady/OEM policy 落盘）、M8（轮询提速） | 重启后 AP 频段/模式保持；连接耗时/失败率不劣化 |
 
-## I. 桌面卡片 / 断开回桌面 / 蓝牙重连（PR #77 重点）
+## I. 桌面卡片 / 断线重连 / 蓝牙重连（PR #77 重点）
 
 > I6–I8 如必须由测试人手动触发或干预，则标记为 `跳过（人工干预）`；可由日志、ADB 或自动广播触发时继续执行。
 > I9 中“开机/包替换后”步骤本次跳过（重启/重装类）；仅检查当前运行状态与 Usage Access 行为。
@@ -170,8 +170,8 @@ adb logcat -v threadtime \
 | I2 | 断开 CarPlay 后回到桌面 | 卡片显示 `CarPlay 未连接`；不要显示上一会话残留的目的地或导航状态 |
 | I3 | 在 CarPlay 导航中返回桌面 | 卡片显示 `距目的地 ...`；退出导航或没有路线时显示 `目的地：暂无导航` / `剩余距离待更新`；导航变化后卡片能刷新 |
 | I4 | 卡面距离精度 | <1km 显示米并四舍五入到 10m（995~999m 显示 `1000 m`）；≥1km 保留一位小数（`1.0 km`、`9.9 km`、`12.3 km`、`10.0 km`），10km 以上不再取整 |
-| I5 | 断开 CarPlay（Pioneer USB/音频会话结束或 transport error） | 自动退回桌面并清理 DiPlay 任务，不残留 CarPlayHostActivity；再次连接可恢复 |
-| I6 | 无线 Pioneer AP 断开（`AP_STA_CONNECT_CHANGED`，或站数归零） | 两次 `AP_STATION_COUNT=0` 确认后自动回桌面；Android 13+ 接收器正常收到广播且不崩溃；日志可核对 `returnToDesktopAfterDisconnect` |
+| I5 | 断开 CarPlay（Pioneer USB/音频会话结束或 transport error） | 自动走 `reconnectAfterLoss` 重建连接；只有用户主动断开/退出才回桌面；旧 CarPlay 状态和任务不残留 |
+| I6 | 无线 Pioneer AP 断开（`AP_STA_CONNECT_CHANGED`，或站数归零） | 两次 `AP_STATION_COUNT=0` 确认后走 `reconnectAfterLoss`；Android 13+ 接收器正常收到广播且不崩溃；日志可核对 `AP has no associated stations` |
 | I7 | CarPlay 已启动后再连接手机蓝牙 / 切换手机蓝牙 | 不应误跳转到 CarPlayHostActivity 或导致 CarPlay 无法连接；必要时手动点“连接手机”应使用当前车机蓝牙连接的 iPhone，并给出正确失败提示 |
 | I8 | Pioneer 串口启动返回 `-104` | 自动清理串口、重新确认目标 profile、重新注册并重试；最终成功或给出明确错误，不应卡死；日志可见 `Pioneer serial startCandidate result=[-104]` |
 | I9 | 开机/包替换后进入桌面，再进 DiPlay 返回桌面 | `PioneerCardStartupService` 正常启动；授予 Usage Access 时返回桌面触发一次卡片刷新（1.5s 防抖）；无权限时记录 `DiPlay-PioneerCard: Desktop detection requires usage access` 且不崩溃 |
@@ -183,7 +183,7 @@ adb logcat -v threadtime \
 - G1 ARROWGUIDE 报错 / G3 图标错位。
 - D3/D4 双手机选机异常、把非 iPhone 当 iPhone。
 - I1~I4 卡片文本、目的地或距离显示不刷新/错误，附桌面截图和 `DiPlay-PioneerCard` / `DiPlayAutoConnect` 日志。
-- I5/I6 断开后未回桌面、回桌面后 DiPlay 任务残留、AP 广播未触发或 `AP_STATION_COUNT` 探测异常。
+- I5/I6 断开后未走 `reconnectAfterLoss`、旧会话残留、AP 广播未触发或 `AP_STATION_COUNT` 探测异常。
 - I7 蓝牙重连后 CarPlay 仍无法连接、误跳转或没有失败提示。
 - I8 `-104` 重试仍未成功或出现串口状态机异常。
 - 其它任何失败项：附对应 logcat 片段和复现步骤，便于按参考逻辑精修。

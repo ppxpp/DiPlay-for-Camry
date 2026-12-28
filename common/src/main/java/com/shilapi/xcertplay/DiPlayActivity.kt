@@ -1076,10 +1076,7 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
             handler.post {
                 if (!isFinishing && !isDestroyed && intent === sourceIntent &&
                     !CarPlayBackgroundSession.hasProjection()) {
-                    val wireless = if (analyticsSource == "boot_auto" &&
-                        com.shilapi.xcertplay.pioneer.CamryAdaptation.enabled(this)) true
-                    else DiPlayPreferences.autoConnectWireless(this)
-                    connectAutomatically(wireless, analyticsSource)
+                    connectAutomatically(DiPlayPreferences.autoConnectWireless(this), analyticsSource)
                 }
             }
         }
@@ -7575,29 +7572,17 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
             runOnUiThread {
                 automaticPhoneLookupRunning = false
                 if (isFinishing || isDestroyed || intent !== sourceIntent || CarPlayBackgroundSession.hasProjection()) return@runOnUiThread
-                val preferences = getSharedPreferences("diplay", MODE_PRIVATE)
-                val previousAddress = preferences.getString("last_successful_wireless_phone", null)
-                    ?: DiPlayPreferences.phoneAddress(this)?.takeIf {
-                        preferences.getBoolean("auto_start_after_first_wireless_session", false)
-                    }
-                val address = connected?.address ?: previousAddress
+                val phone = connected
                 android.util.Log.i("DiPlayAutoConnect",
-                    "source=$analyticsSource target=${if (connected != null) "connected_iphone" else if (previousAddress != null) "previous_success" else "none"} lookupMs=${android.os.SystemClock.elapsedRealtime() - lookupStartedAt}")
-                if (address == null) {
+                    "source=$analyticsSource target=${if (phone != null) "connected_iphone" else "none"} lookupMs=${android.os.SystemClock.elapsedRealtime() - lookupStartedAt}")
+                if (phone == null) {
                     page = "home"
                     render()
                     if (analyticsSource == "manual") toast(getString(R.string.connection_help_bluetooth_not_connected))
                     return@runOnUiThread
                 }
-                if (connected == null) {
-                    page = "home"
-                    render()
-                    if (analyticsSource == "manual") toast(getString(R.string.connection_help_bluetooth_not_connected))
-                    return@runOnUiThread
-                }
-                val name = connected?.name
-                    ?: preferences.getString("last_successful_wireless_phone_name", null)
-                    ?: DiPlayPreferences.phoneName(this)
+                val name = phone.name.ifBlank { DiPlayPreferences.phoneName(this) }
+                val address = phone.address
                 DiPlayPreferences.savePhone(this, address, name)
                 connect(true, automatic = true, analyticsSource = analyticsSource)
             }

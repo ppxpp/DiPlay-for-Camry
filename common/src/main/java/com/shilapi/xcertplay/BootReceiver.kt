@@ -14,6 +14,7 @@ import android.util.Log
 import com.shilapi.xcertplay.analytics.ConnectionAnalytics
 import com.shilapi.xcertplay.pioneer.CamryAdaptation
 import com.shilapi.xcertplay.pioneer.CamryApplicationDefaults
+import com.shilapi.xcertplay.pioneer.PioneerRootSession
 import com.shilapi.xcertplay.telecom.PhoneAudioRoute
 import com.shilapi.xcertplay.vehicle.adapters.pioneer.wireless.PioneerBootApFrequency
 
@@ -80,7 +81,10 @@ class BootReceiver : BroadcastReceiver() {
                 Log.w(TAG, "CAMRY_WIRELESS phase=BOOT_GATE_OPENED monoMs=$openedAt source=$source")
             }
             putExtra(ConnectionAnalytics.SOURCE_EXTRA, "boot_auto")
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            setAction(Intent.ACTION_MAIN)
+            addCategory(Intent.CATEGORY_LAUNCHER)
+            val stackFlag = if (pioneer) Intent.FLAG_ACTIVITY_REORDER_TO_FRONT else Intent.FLAG_ACTIVITY_CLEAR_TOP
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or stackFlag)
         }
         WheelKeyServiceReset.bootLaunch()
         try {
@@ -100,7 +104,7 @@ class BootReceiver : BroadcastReceiver() {
         private const val DEADLINE = "deadline"
         private const val READY_AT = "system_ready_mono_ms"
         private const val TAG = "xcertplay-boot"
-        private const val SURFACE_SETTLE_MILLIS = 5_000L
+        private const val SURFACE_SETTLE_MILLIS = 300L
         private const val BOOT_HOTSPOT_WINDOW_MILLIS = 30_000L
         // BootReceiver and the launcher/Activity entry points run on the main thread.
         private var bootBroadcastReceived = false
@@ -152,6 +156,7 @@ class BootReceiver : BroadcastReceiver() {
         private fun prepareBootAp(context: Context, source: String) {
             if (gateApplies(context) && AirPlayPersistence.loadAutoStartOnBoot(context) &&
                 Disclaimer.acceptedForCurrentVersion(context) && !CarPlayBackgroundSession.hasSession()) {
+                PioneerRootSession.start(context.applicationContext)
                 PioneerBootApFrequency.prepare(context, source)
             }
         }
