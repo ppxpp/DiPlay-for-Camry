@@ -20,6 +20,8 @@
 #   CNB_CHECKSUMS_ASSET_NAME       校验附件名，默认 SHA256SUMS.txt
 #   CNB_MANIFEST_FILE              随 APK 上传的 snapshot manifest 路径（可空）
 #   CNB_MANIFEST_ASSET_NAME        manifest 附件名，默认 <tag 去掉 v>.json
+#   CNB_UPLOAD_ATTEMPTS            附件上传尝试次数（含首次），默认 3
+#   CNB_UPLOAD_MAX_TIME            单次上传 PUT 超时秒数，默认 1800
 #
 # 输出（stdout，KEY=VALUE 行，可直接 source）：
 #   RELEASE_REPO / RELEASE_ID / RELEASE_TAG / ASSET_NAME / DOWNLOAD_URL
@@ -212,42 +214,52 @@ upload_asset() {
     exit 1
   fi
 
-  local upload_form upload_url verify_url status
+  local upload_form upload_url verify_url status attempt attempts put_timeout
+  attempts="${CNB_UPLOAD_ATTEMPTS:-3}"
+  put_timeout="${CNB_UPLOAD_MAX_TIME:-1800}"
   upload_form="$(jq -n --arg name "$name" --argjson size "$size_local" \
     '{asset_name: $name, overwrite: true, size: $size, ttl: 0}')"
-  status="$(api_call POST "$release_url/$release_id/asset-upload-url" "$upload_form" "$work_dir/upload-url.json")" \
-    || fail_with_body "获取附件上传地址失败: ${name}" "$work_dir/upload-url.json"
-  case "$status" in
-    200|201) ;;
-    *) fail_with_body "获取附件上传地址失败（HTTP ${status}）: ${name}" "$work_dir/upload-url.json" ;;
-  esac
 
-  upload_url="$(jq -r '.upload_url // empty' "$work_dir/upload-url.json")"
-  verify_url="$(jq -r '.verify_url // empty' "$work_dir/upload-url.json")"
-  if [ -z "$upload_url" ] || [ -z "$verify_url" ]; then
-    fail_with_body "上传地址响应缺少 upload_url / verify_url: ${name}" "$work_dir/upload-url.json"
-  fi
+  attempt=1
+  while true; do
+    status="$(api_call POST "$release_url/$release_id/asset-upload-url" "$upload_form" "$work_dir/upload-url.json")" \
+      || fail_with_body "获取附件上传地址失败: ${name}" "$work_dir/upload-url.json"
+    case "$status" in
+      200|201) ;;
+      *) fail_with_body "获取附件上传地址失败（HTTP ${status}）: ${name}" "$work_dir/upload-url.json" ;;
+    esac
 
-  echo "上传附件: ${name}（${size_local} 字节）" >&2
-  # 预签名上传地址不能携带 Authorization 头。
-  status="$(curl -sS --max-time 600 -X PUT \
-    -H 'Content-Type: application/octet-stream' \
-    -H 'Expect:' \
-    --data-binary @"$path" \
-    -o "$work_dir/put.out" -w '%{http_code}' "$upload_url")" \
-    || fail_with_body "上传附件请求失败: ${name}" "$work_dir/put.out"
-  if [ "$status" != "200" ]; then
-    fail_with_body "上传附件失败（HTTP ${status}）: ${name}" "$work_dir/put.out"
-  fi
+    upload_url="$(jq -r '.upload_url // empty' "$work_dir/upload-url.json")"
+    verify_url="$(jq -r '.verify_url // empty' "$work_dir/upload-url.json")"
+    if [ -z "$upload_url" ] || [ -z "$verify_url" ]; then
+      fail_with_body "上传地址响应缺少 upload_url / verify_url: ${name}" "$work_dir/upload-url.json"
+    fi
 
-  status="$(curl -sS --max-time 120 -X POST \
-    -H @"$header_file" -H 'Accept: application/vnd.cnb.api+json' \
-    -o "$work_dir/confirm.out" -w '%{http_code}' "$verify_url")" \
-    || fail_with_body "确认附件上传请求失败: ${name}" "$work_dir/confirm.out"
-  if [ "$status" != "200" ]; then
-    fail_with_body "确认附件上传失败（HTTP ${status}）: ${name}" "$work_dir/confirm.out"
-  fi
-  echo "附件上传完成: ${name}" >&2
+    echo "上传附件: ${name}（${size_local} 字节，第 ${attempt}/${attempts} 次尝试）" >&2
+    # 预签名上传地址不能携带 Authorization 头。
+    if status="$(curl -sS --max-time "$put_timeout" -X PUT \
+      -H 'Content-Type: application/octet-stream' \
+      -H 'Expect:' \
+      --data-binary @"$path" \
+      -o "$work_dir/put.out" -w '%{http_code}' "$upload_url")" && [ "$status" = "200" ]; then
+      if status="$(curl -sS --max-time 120 -X POST \
+        -H @"$header_file" -H 'Accept: application/vnd.cnb.api+json' \
+        -o "$work_dir/confirm.out" -w '%{http_code}' "$verify_url")" && [ "$status" = "200" ]; then
+        echo "附件上传完成: ${name}" >&2
+        return 0
+      fi
+      echo "警告：确认附件上传失败（HTTP ${status:-无响应}）: ${name}" >&2
+    else
+      echo "警告：上传附件请求失败（HTTP ${status:-无响应}）: ${name}" >&2
+    fi
+
+    if [ "$attempt" -ge "$attempts" ]; then
+      fail_with_body "上传附件失败（已尝试 ${attempts} 次）: ${name}" "$work_dir/put.out"
+    fi
+    attempt=$((attempt + 1))
+    echo "等待 5 秒后重试附件上传: ${name}" >&2
+    sleep 5
+  done
 }
 
 # 先上传 APK，再上传校验文件与 manifest（如有）；顺序保证下载页先看到 APK。
