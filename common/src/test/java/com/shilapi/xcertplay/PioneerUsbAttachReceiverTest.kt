@@ -23,6 +23,8 @@ class PioneerUsbAttachReceiverTest {
     private val alias = ComponentName(app.packageName, "com.shilapi.xcertplay.IphoneUsbAttachActivity")
     private val receiver = ComponentName(app, PioneerUsbAttachReceiver::class.java)
 
+    @org.junit.Before fun resetClaim() { UsbAttachLaunchClaim.resetForTest() }
+
     private fun pioneer() {
         ShadowBuild.setModel("SABRESD_MX6DQ")
         ShadowBuild.setDevice("tamago")

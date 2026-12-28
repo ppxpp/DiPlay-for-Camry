@@ -5,17 +5,20 @@ import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
+import androidx.core.content.IntentCompat
 import com.shilapi.xcertplay.analytics.ConnectionAnalytics
 import com.shilapi.xcertplay.pioneer.CamryAdaptation
 import com.shilapi.xcertplay.pioneer.CamryApplicationDefaults
 import com.shilapi.xcertplay.pioneer.PioneerRootSession
 import com.shilapi.xcertplay.telecom.PhoneAudioRoute
+import com.shilapi.xcertplay.transport.IphoneUsbMatcher
 import com.shilapi.xcertplay.vehicle.adapters.pioneer.wireless.PioneerBootApFrequency
 
 /** Starts DiPlay after boot and retries the Camry boot gate. */
@@ -27,16 +30,7 @@ class BootReceiver : BroadcastReceiver() {
         }
         if (intent.action == Intent.ACTION_BOOT_COMPLETED) PioneerCardStartupService.start(context)
         if (intent.action == UsbManager.ACTION_USB_DEVICE_ATTACHED) {
-            if (!gateReady() && intent.hasExtra(UsbManager.EXTRA_DEVICE)) {
-                prepareBootAp(context, "usb_attached")
-                if (!usbBootRequested && !bootLaunchDispatched && gateApplies(context) &&
-                    AirPlayPersistence.loadAutoStartOnBoot(context) && !CarPlayBackgroundSession.hasProjection()) {
-                    usbBootRequested = true
-                    val now = SystemClock.elapsedRealtime()
-                    Log.i(TAG, "CAMRY_WIRELESS phase=BOOT_GATE_REQUESTED monoMs=$now uptimeMs=${SystemClock.uptimeMillis()} source=usb_attached")
-                    scheduleGateCheck(context, fromUsb = true)
-                }
-            }
+            onUsbDeviceAttached(context, intent)
             return
         }
         val first = intent.action == Intent.ACTION_BOOT_COMPLETED
@@ -89,11 +83,70 @@ class BootReceiver : BroadcastReceiver() {
         WheelKeyServiceReset.bootLaunch()
         try {
             context.startActivity(launch)
+            lastLaunchAtMs = SystemClock.elapsedRealtime()
             if (pioneer) bootLaunchDispatched = true
             StartupDiagnosticSnapshot.launchResult(context)
         } catch (error: RuntimeException) {
             StartupDiagnosticSnapshot.launchResult(context, error)
             Log.w(TAG, "Boot auto-start could not launch DiPlayActivity", error)
+        }
+    }
+
+    /**
+     * USB_DEVICE_ATTACHED 也触发拉起：iPhone 插入（包括开机后的热插）与 BOOT_COMPLETED 走同一条
+     * “拉起 DiPlay -> 自动连接”路径（有线）。开机门禁还没就绪时只做原有的提前准备，等门禁打开后
+     * 再由 [scheduleGateCheck] 拉起。与 BOOT_COMPLETED 共用 [lastLaunchAtMs] 去重窗口；与
+     * [PioneerUsbAttachReceiver] 之间由 [UsbAttachLaunchClaim] 保证同一次插入只走一条路径。
+     */
+    private fun onUsbDeviceAttached(context: Context, intent: Intent) {
+        if (!intent.hasExtra(UsbManager.EXTRA_DEVICE)) return
+        if (!systemBooted()) {
+            prepareBootAp(context, "usb_attached")
+            if (!usbBootRequested && !bootLaunchDispatched && gateApplies(context) &&
+                AirPlayPersistence.loadAutoStartOnBoot(context) && !CarPlayBackgroundSession.hasProjection()) {
+                usbBootRequested = true
+                val now = SystemClock.elapsedRealtime()
+                Log.i(TAG, "CAMRY_WIRELESS phase=BOOT_GATE_REQUESTED monoMs=$now uptimeMs=${SystemClock.uptimeMillis()} source=usb_attached")
+                scheduleGateCheck(context, fromUsb = true)
+            }
+            return
+        }
+        val device = IntentCompat.getParcelableExtra(intent, UsbManager.EXTRA_DEVICE, UsbDevice::class.java) ?: return
+        // 只有 iPhone 插入才算 CarPlay 触发；车机自己的 USB 硬件（4G 模组等）忽略。
+        if (device.vendorId != IphoneUsbMatcher.APPLE_VENDOR_ID) return
+        if (!DiPlayPreferences.autoConnect(context)) {
+            Log.i(TAG, "USB_ATTACH skipped: auto-connect is off")
+            return
+        }
+        if (CarPlayBackgroundSession.hasProjection() || CarPlayBackgroundSession.hasSession()) {
+            Log.i(TAG, "UI_ROUTE skip usb launch while projection exists")
+            return
+        }
+        val live = context.getSystemService(UsbManager::class.java)?.deviceList?.get(device.deviceName) ?: return
+        if (live.deviceId != device.deviceId || live.vendorId != device.vendorId) return
+        val now = SystemClock.elapsedRealtime()
+        if (lastLaunchAtMs != 0L && now - lastLaunchAtMs in 0 until LAUNCH_DEDUPE_MILLIS) {
+            Log.i(TAG, "UI_ROUTE skip usb launch: launched ${now - lastLaunchAtMs}ms ago")
+            return
+        }
+        // 同一条 USB_DEVICE_ATTACHED 也会送给 PioneerUsbAttachReceiver（已验证 Pioneer 上启用）；
+        // 只允许其中一条路径拉起并连接，避免重复发起连接。
+        if (!UsbAttachLaunchClaim.claim(now)) {
+            Log.i(TAG, "UI_ROUTE skip usb launch: another path handled this attach")
+            return
+        }
+        lastLaunchAtMs = now
+        val launch = Intent(context, DiPlayActivity::class.java).apply {
+            putExtra(ConnectionAnalytics.SOURCE_EXTRA, "usb_attached")
+            setAction(Intent.ACTION_MAIN)
+            addCategory(Intent.CATEGORY_LAUNCHER)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+        }
+        try {
+            context.startActivity(launch)
+            Log.i(TAG, "USB_ATTACH launched DiPlay source=usb_attached")
+        } catch (error: RuntimeException) {
+            Log.w(TAG, "USB attach could not launch DiPlayActivity", error)
         }
     }
 
@@ -105,6 +158,10 @@ class BootReceiver : BroadcastReceiver() {
         private const val READY_AT = "system_ready_mono_ms"
         private const val TAG = "xcertplay-boot"
         private const val SURFACE_SETTLE_MILLIS = 300L
+        /** Any two launch paths (BOOT_COMPLETED, USB attach, gate retries) this close are one trigger. */
+        private const val LAUNCH_DEDUPE_MILLIS = 5_000L
+        /** Last launch dispatched from this process; lets a following USB attach skip a duplicate start. */
+        private var lastLaunchAtMs = 0L
         private const val BOOT_HOTSPOT_WINDOW_MILLIS = 30_000L
         // BootReceiver and the launcher/Activity entry points run on the main thread.
         private var bootBroadcastReceived = false
@@ -132,8 +189,26 @@ class BootReceiver : BroadcastReceiver() {
             get.invoke(null, "sys.boot_completed") == "1" && get.invoke(null, "init.svc.bootanim") == "stopped"
         }.getOrDefault(false)
 
+        /** 系统是否已启动完成；部分机型不暴露 bootanim 属性（判空视为已完成，与 CarPlayController 一致）。 */
+        private fun systemBooted(): Boolean = runCatching {
+            val get = Class.forName("android.os.SystemProperties").getMethod("get", String::class.java)
+            if (get.invoke(null, "sys.boot_completed") != "1") return@runCatching false
+            val anim = get.invoke(null, "init.svc.bootanim") as? String
+            anim.isNullOrEmpty() || anim == "stopped"
+        }.getOrDefault(false)
+
         private fun hasReceivedBootBroadcast(context: Context): Boolean =
             bootBroadcastReceived || StartupDiagnosticSnapshot.receivedThisBoot(context)
+
+        /** Test hook: clears the process-lifetime launch state. */
+        internal fun resetForTest() {
+            bootBroadcastReceived = false
+            usbBootRequested = false
+            bootLaunchDispatched = false
+            systemReadyAt = 0L
+            bootHotspotAuthorizedUntil = 0L
+            lastLaunchAtMs = 0L
+        }
 
         private fun launchGateReady(settle: Boolean, previousReadyAt: Long = 0): Boolean {
             if (!gateReady()) {
