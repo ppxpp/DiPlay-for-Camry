@@ -505,8 +505,9 @@ jobs:
           API_URL="${UPDATE_API_BASE%/}/api/v1/apps/${APP_ID}/${PLATFORM}/${CHANNEL}/latest?id=ci-prerelease-verify"
           for attempt in 1 2 3 4 5; do
             if BODY="$(curl -fsS "$API_URL")" \
-              && printf '%s' "$BODY" | jq -e --argjson code "$VERSION_CODE" --arg version "$VERSION_NAME" \
-                '.versionCode == $code and .version == $version' > /dev/null; then
+              && printf '%s' "$BODY" | jq -e --argjson code "$VERSION_CODE" --arg version "$APP_VERSION" \
+                --arg versionName "$VERSION_NAME" \
+                '.versionCode == $code and .version == $version and .versionName == $versionName' > /dev/null; then
               echo "Published ${APP_ID}/${PLATFORM}/${CHANNEL} -> ${VERSION_NAME} (${VERSION_CODE})"
               exit 0
             fi
