@@ -101,8 +101,15 @@ jobs:
           BASE_ESCAPED="${PRERELEASE_BASE_VERSION//./\\.}"
           HEAD_SHA="$(git rev-parse HEAD)"
           echo "${PRERELEASE_BRANCH} is at commit ${HEAD_SHA}"
-          keys="$(aws s3 ls "s3://${R2_META_BUCKET}/${PREFIX}" --endpoint-url "$ENDPOINT" | awk '{print $NF}')"
-          matches="$(printf '%s\n' "$keys" | grep -E "^DiPlay凯美瑞A导航适配版_${BASE_ESCAPED}-${CHANNEL}\\.[0-9]+\\.json$" | sort -V || true)"
+          # s3api + jq returns an empty list for a channel that has no snapshots yet;
+          # `aws s3 ls` exits non-zero for a missing prefix and aborted the first alpha run.
+          listing="$(aws s3api list-objects-v2 \
+            --bucket "${R2_META_BUCKET}" \
+            --prefix "${PREFIX}" \
+            --endpoint-url "$ENDPOINT" \
+            --output json)"
+          names="$(printf '%s' "$listing" | jq -r --arg prefix "$PREFIX" '(.Contents // [])[] | .Key | ltrimstr($prefix)')"
+          matches="$(printf '%s\n' "$names" | grep -E "^DiPlay凯美瑞A导航适配版_${BASE_ESCAPED}-${CHANNEL}\\.[0-9]+\\.json$" | sort -V || true)"
           last="$(printf '%s\n' "$matches" | tail -n 1)"
           if [ -n "$last" ]; then
             last_commit="$(aws s3 cp "s3://${R2_META_BUCKET}/${PREFIX}${last}" - \
