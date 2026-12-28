@@ -5,6 +5,7 @@ import {
   putJson,
   readManifest,
   releasePrefix,
+  type ArtifactMirror,
   type Env,
   type StoredManifest,
 } from "./management";
@@ -19,6 +20,7 @@ export interface ReleaseIndexArtifact {
   key: string;
   sha256?: string;
   size?: number;
+  mirrors?: ArtifactMirror[];
 }
 
 export interface ReleaseIndexEntry {
@@ -119,6 +121,7 @@ export function buildReleaseIndex(appId: string, platform: string, channel: stri
         key: artifact.key,
         ...(artifact.sha256 ? { sha256: artifact.sha256 } : {}),
         ...(artifact.size !== undefined ? { size: artifact.size } : {}),
+        ...(artifact.mirrors?.length ? { mirrors: artifact.mirrors } : {}),
       })),
     }));
   return {

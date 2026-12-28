@@ -29,6 +29,7 @@ python3 -m unittest discover -s scripts/tests -p 'test_*.py'
 - `deploy_update_site` 默认关闭。网站改动优先运行独立的 `Deploy DiPlay update site`；需要同时部署时再开启此选项。
 - `version_name` 对 alpha/beta 渠道必填（`DiPlay凯美瑞A导航适配版_x.y.z-alpha.NN` 或 `DiPlay凯美瑞A导航适配版_x.y.z-beta.NN`）；stable 使用 `mobile/build.gradle.kts` 中的 `defaultVersionName`（`DiPlay凯美瑞A导航适配版_x.y.z`）。
 - 签名、认证文件、版本号、更新渠道、校验和与上传结果的检查继续执行。手动选择 tag 出包时仍会校验 tag 与 APK 版本的一致性。
+- 上传并校验快照后自动创建并推送 annotated tag `v<APP_VERSION>`（如 `v0.7.0`、`v0.7.0-beta.01`，已存在则跳过）。
 - `Build DiPlay Android TV source APK (diplay)` 默认只打源码验证包；需要重复测试和 lint 时开启 `full_validation`。此包不包含 CarPlay 私有认证资源。
 
 ### 版本命名与 versionCode
@@ -56,4 +57,5 @@ stage: alpha=0, beta=5, stable=9；sequence: alpha/beta 的 NN（stable 为 0）
 - 有改动时，按该渠道已有快照计算下一个 `NN`，构建 `-PdiplayUpdateChannel=<channel>`、`-PdiplayVersionName=DiPlay凯美瑞A导航适配版_x.y.z-<channel>.NN` 的签名包。
 - 上传 APK、校验和与带 `sourceBranch` / `sourceCommit` 的快照后，自动通过 `update-service/scripts/promote-release.mjs` 设为该渠道当前版本（等价于 `/admin/` 的“设为当前版本”）。
 - 快照与公开接口的版本、versionCode、渠道、签名证书都会在同一次运行中校验。
+- 校验通过后自动创建并推送 annotated tag `v<APP_VERSION>`（如 `v0.7.0-alpha.01`，已存在则跳过）；job 使用 `permissions: contents: write`。
 - 该 workflow 需要位于默认分支 `main` 才会触发定时任务；`environment: release` 不能配置人工审批，否则定时任务会等待审批。

@@ -1,10 +1,10 @@
 import type { Env } from "../../../../../../_shared/management";
 import {
   allReleaseManifests,
-  assetUrl,
   isPublishedRelease,
   jsonWithEtag,
   releasePrefix,
+  resolveArtifactUrl,
 } from "../../../../../../_shared/management";
 import { isUnrestricted, releasesIndexKey, type ReleasesIndex } from "../../../../../../_shared/derived";
 
@@ -55,13 +55,17 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env, params })
       versionCode: entry.versionCode,
       publishedAt: entry.publishedAt,
       notes: entry.notes,
-      artifacts: entry.artifacts.map((artifact) => ({
-        name: artifact.name,
-        arch: artifact.arch,
-        url: assetUrl(base, artifact.key),
-        sha256: artifact.sha256,
-        size: artifact.size,
-      })),
+      artifacts: entry.artifacts.map((artifact) => {
+        const resolved = resolveArtifactUrl(base, artifact, env.ASSET_MIRROR_MODE);
+        return {
+          name: artifact.name,
+          arch: artifact.arch,
+          url: resolved.url,
+          ...(resolved.fallbackUrl ? { fallbackUrl: resolved.fallbackUrl } : {}),
+          sha256: artifact.sha256,
+          size: artifact.size,
+        };
+      }),
     }));
     return jsonWithEtag(request, { releases }, 200, { cacheTtl: 60 });
   }
@@ -77,12 +81,16 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env, params })
     versionCode: manifest.versionCode,
     publishedAt: manifest.publishedAt ?? null,
     notes: manifest.management?.notes ?? "",
-    artifacts: manifest.artifacts.map((artifact) => ({
-      name: artifact.name,
-      arch: artifact.arch,
-      url: assetUrl(base, artifact.key),
-      sha256: artifact.sha256,
-      size: artifact.size,
-    })),
+    artifacts: manifest.artifacts.map((artifact) => {
+      const resolved = resolveArtifactUrl(base, artifact, env.ASSET_MIRROR_MODE);
+      return {
+        name: artifact.name,
+        arch: artifact.arch,
+        url: resolved.url,
+        ...(resolved.fallbackUrl ? { fallbackUrl: resolved.fallbackUrl } : {}),
+        sha256: artifact.sha256,
+        size: artifact.size,
+      };
+    }),
   })) }, 200, { cacheTtl: 60 });
 };

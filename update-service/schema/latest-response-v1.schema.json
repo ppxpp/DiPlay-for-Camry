@@ -36,6 +36,8 @@
           "arch": { "type": "string", "minLength": 1 },
           "url": { "type": "string", "format": "uri" },
           "checksumsUrl": { "type": "string", "format": "uri" },
+          "fallbackUrl": { "type": "string", "format": "uri" },
+          "fallbackChecksumsUrl": { "type": "string", "format": "uri" },
           "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
           "size": { "type": "integer", "minimum": 0 }
         }

@@ -23,6 +23,21 @@ export function isPublishedRelease(manifest: StoredManifest): boolean {
   return manifest.management?.published === true || manifest.management?.enabled !== false;
 }
 
+/**
+ * An alternate download location for an artifact, for example a CNB Release
+ * mirror that serves clients in mainland China faster than the R2 origin.
+ * The publisher writes it into the release snapshot after the mirror upload
+ * has been verified, so the manifest is the source of truth for both URLs.
+ */
+export interface ArtifactMirror {
+  type: string;
+  repo?: string;
+  tag?: string;
+  assetName?: string;
+  url: string;
+  checksumsUrl: string;
+}
+
 export interface StoredArtifact {
   name: string;
   arch?: string;
@@ -30,6 +45,7 @@ export interface StoredArtifact {
   checksumsKey: string;
   sha256?: string;
   size?: number;
+  mirrors?: ArtifactMirror[];
 }
 
 export interface StoredManifest {
@@ -48,6 +64,8 @@ export interface Env {
   META: R2Bucket;
   RELEASE_ASSETS: R2Bucket;
   ASSET_BASE_URL: string;
+  /** `origin-only` disables artifact mirrors; anything else serves them first. */
+  ASSET_MIRROR_MODE?: string;
   ADMIN_USERNAME: string;
   ADMIN_PASSWORD_HASH: string;
   ADMIN_SESSION_SECRET: string;
@@ -130,8 +148,16 @@ export function isManifest(value: unknown): value is StoredManifest {
   return manifest.artifacts.every((item) => {
     if (!item || typeof item !== "object") return false;
     const artifact = item as Record<string, unknown>;
-    return typeof artifact.name === "string" && typeof artifact.key === "string" &&
-      typeof artifact.checksumsKey === "string";
+    if (typeof artifact.name !== "string" || typeof artifact.key !== "string" ||
+      typeof artifact.checksumsKey !== "string") return false;
+    if (artifact.mirrors === undefined) return true;
+    if (!Array.isArray(artifact.mirrors)) return false;
+    return artifact.mirrors.every((mirror) => {
+      if (!mirror || typeof mirror !== "object") return false;
+      const entry = mirror as Record<string, unknown>;
+      return typeof entry.type === "string" && typeof entry.url === "string" &&
+        typeof entry.checksumsUrl === "string";
+    });
   });
 }
 
@@ -139,6 +165,86 @@ export function assetUrl(base: string, key: string): string | null {
   const segments = key.split("/");
   if (key.startsWith("/") || segments.some((segment) => segment === ".." || segment === "")) return null;
   return `${base.replace(/\/+$/, "")}/${segments.map(encodeURIComponent).join("/")}`;
+}
+
+const MIRROR_HOST = "cnb.cool";
+const MIRROR_RELEASE_PATH = /^\/[^/]+(?:\/[^/]+){1,6}\/-\/releases\/download\/[^/]+\/[^/]+$/;
+
+/**
+ * A mirror URL is honoured only when it is a plain https CNB Release download
+ * URL for the recorded repository. Anything else is ignored so a malformed or
+ * hostile mirror entry falls back to the R2 origin instead of the release.
+ */
+export function isAllowedMirrorUrl(mirror: Pick<ArtifactMirror, "repo">, value: string): boolean {
+  let parsed: URL;
+  try {
+    parsed = new URL(value);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== "https:" || parsed.hostname !== MIRROR_HOST || parsed.port !== "" ||
+    parsed.username !== "" || parsed.password !== "") return false;
+  if (!MIRROR_RELEASE_PATH.test(parsed.pathname)) return false;
+  if (mirror.repo && !parsed.pathname.startsWith(`/${mirror.repo}/-/releases/download/`)) return false;
+  return true;
+}
+
+export function pickUsableMirror(mirrors: ArtifactMirror[] | undefined): ArtifactMirror | null {
+  for (const mirror of mirrors ?? []) {
+    if (!mirror || typeof mirror.url !== "string" || typeof mirror.checksumsUrl !== "string") continue;
+    if (!isAllowedMirrorUrl(mirror, mirror.url) || !isAllowedMirrorUrl(mirror, mirror.checksumsUrl)) continue;
+    return mirror;
+  }
+  return null;
+}
+
+export interface ResolvedArtifactUrl {
+  url: string | null;
+  fallbackUrl?: string;
+}
+
+/** Picks the primary APK URL, preferring a validated mirror unless disabled. */
+export function resolveArtifactUrl(
+  base: string,
+  artifact: Pick<StoredArtifact, "key" | "mirrors">,
+  mode: string | undefined,
+): ResolvedArtifactUrl {
+  const originUrl = assetUrl(base, artifact.key);
+  if (!originUrl) return { url: null };
+  if (mode !== "origin-only") {
+    const mirror = pickUsableMirror(artifact.mirrors);
+    if (mirror) return { url: mirror.url, fallbackUrl: originUrl };
+  }
+  return { url: originUrl };
+}
+
+export interface ResolvedArtifactUrls {
+  url: string | null;
+  checksumsUrl: string | null;
+  fallbackUrl?: string;
+  fallbackChecksumsUrl?: string;
+}
+
+/** Picks the primary APK and checksums URLs, preferring a validated mirror unless disabled. */
+export function resolveArtifactUrls(
+  base: string,
+  artifact: Pick<StoredArtifact, "key" | "checksumsKey" | "mirrors">,
+  mode: string | undefined,
+): ResolvedArtifactUrls {
+  const originUrl = assetUrl(base, artifact.key);
+  const originChecksumsUrl = assetUrl(base, artifact.checksumsKey);
+  if (originUrl && originChecksumsUrl && mode !== "origin-only") {
+    const mirror = pickUsableMirror(artifact.mirrors);
+    if (mirror) {
+      return {
+        url: mirror.url,
+        checksumsUrl: mirror.checksumsUrl,
+        fallbackUrl: originUrl,
+        fallbackChecksumsUrl: originChecksumsUrl,
+      };
+    }
+  }
+  return { url: originUrl, checksumsUrl: originChecksumsUrl };
 }
 
 export async function readManifest(bucket: R2Bucket, key: string): Promise<StoredManifest | null> {
