@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   evaluateSecurity,
   parseSecurityCatalog,
+  parseSecurityEvidence,
   type SecurityCatalog,
   type SecurityEvidence,
 } from "../functions/_shared/security-policies";
@@ -119,6 +120,25 @@ describe("security policy evaluation", () => {
       notice: null,
       matchedRule: null,
     });
+  });
+
+  it("accepts alpha as a security rule channel", () => {
+    const policy = catalog({
+      rules: [{
+        id: "alpha-rules",
+        name: "Alpha 渠道规则",
+        enabled: true,
+        priority: 100,
+        conditions: { channels: ["stable", "beta", "alpha"] },
+        blockUpdates: true,
+        noticeId: notice.id,
+      }],
+    });
+
+    expect(evaluateSecurity(policy, evidence({ channel: "alpha" })).blocked).toBe(true);
+    expect(evaluateSecurity(policy, evidence({ channel: "stable" })).blocked).toBe(true);
+    expect(parseSecurityEvidence({ channel: "alpha", versionCode: 5006, trust: "official", reasons: [] }))
+      .not.toBeNull();
   });
 
   it("rejects unsafe notice links and orphan notice references", () => {

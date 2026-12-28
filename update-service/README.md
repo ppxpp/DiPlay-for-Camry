@@ -145,7 +145,7 @@ npx wrangler r2 bucket create gtmc-app-updates-meta-prod
 npx wrangler r2 bucket create gtmc-app-updates-assets-prod
 ```
 
-Only these two buckets are required. The `beta` channel uses the same buckets under a different object prefix; it does not need separate buckets.
+Only these two buckets are required. The `beta` and `alpha` channels use the same buckets under different object prefixes; they do not need separate buckets.
 
 Set the public asset base URL in `wrangler.toml` or in the Pages project environment:
 
@@ -166,7 +166,7 @@ The download site is served at `/`; the manifest API stays under `/api/v1/...` o
 
 Use custom domains such as `upd.example.com` and `dl.example.com`. Do not use `*.pages.dev` or `*.r2.dev` for clients in mainland China.
 
-The site fetches the public stable/beta manifests at build time and bakes the version data into the HTML, so the first paint has no loading state. After hydration it refreshes both channels silently; a failed refresh leaves the baked data in place. A build therefore needs network access to the update API.
+The site fetches the public stable/beta manifests at build time and bakes the version data into the HTML, so the first paint has no loading state. After hydration it refreshes both channels silently; a failed refresh leaves the baked data in place. A build therefore needs network access to the update API. The public homepage, download panel and history deliberately list only stable and beta: the alpha channel is managed in `/admin/` and reaches clients through the in-app update check.
 
 Publishing a release uploads the APK, checksums and release snapshot, then `.github/workflows/release.yml` rebuilds and deploys the Pages project. CI never updates `latest.json`: the delivered version changes only when an admin selects it in `/admin/`. Function or site code changes also require a deployment; `npm run deploy` is the manual path.
 
@@ -195,10 +195,10 @@ node scripts/publish-update.mjs \
 
 The publisher computes SHA-256 and size, uploads the artifact and `SHA256SUMS.txt`, writes a version snapshot, then updates `latest.json` last. It does not read the previous manifest.
 
-The client's default update channel is embedded in the APK manifest. Build a beta artifact with
-`-PdiplayUpdateChannel=beta` (the release workflow passes the selected channel automatically);
-release builds without that property default to `stable`. A user's explicit in-app channel choice
-still overrides the build default.
+The client's default update channel is embedded in the APK manifest. Build a beta or alpha artifact
+with `-PdiplayUpdateChannel=beta` or `-PdiplayUpdateChannel=alpha` (the release workflow passes the
+selected channel automatically); release builds without that property default to `stable`. A user's
+explicit in-app channel choice still overrides the build default.
 
 Use `--dry-run` to print the plan without writing R2.
 
@@ -224,11 +224,15 @@ Remove `--dry-run` to write. `publishedAt` defaults to the source object's Last-
 The DiPlay repository uses `.github/workflows/release.yml`:
 
 - A tag push builds and verifies the signed APK, then stores it only as a short-lived GitHub Actions artifact. It does not write to R2 or deploy the public site.
-- Only manually running the workflow (`workflow_dispatch`) and choosing `stable` or `beta` uploads the APK and updates the release platform.
+- Only manually running the workflow (`workflow_dispatch`) and choosing `stable`, `beta` or `alpha` uploads the APK and updates the release platform.
 - The workflow builds `:mobile:assembleRelease`, verifies the APK version matches the tag, rejects a `versionCode` that is not greater than the currently published one, uploads to R2 and checks the public endpoint.
 - It then installs `update-service` dependencies, rebuilds the Astro site with the newly published manifests baked in, and deploys the Pages project. A site deploy failure fails the workflow after the R2 release is already live.
 
 CI uploads every release as a candidate and never moves the current version. Sign in to `/admin/`, review it, then use “设为当前版本”; that is the only switch that makes clients see it. The console edits two things per release: **发布范围** (全量, 白名单 or 不下发) and **发布说明**. 不下发 keeps a release on record while removing it from every delivery path and every public surface. A release is delivered only while it is the channel's current version, so there is no separate enable toggle — to stop delivering a build, point 当前版本 at another release. Release APKs and APK-derived identity fields are immutable.
+
+### Alpha/Beta daily builds
+
+`.github/workflows/prerelease-daily.yml` runs daily at 03:00 Asia/Shanghai (cron `0 19 * * *` UTC) and from `workflow_dispatch`. It discovers `alpha/x.y.z` and `beta/x.y.z` branches, skips a branch whose HEAD still matches the `sourceCommit` of its newest snapshot, and otherwise builds the next `DiPlay凯美瑞A导航适配版_x.y.z-<channel>.NN` with `-PdiplayUpdateChannel=<channel>` and `-PdiplayVersionName=<name>`. After uploading the snapshot it runs `scripts/promote-release.mjs`, which performs the same promotion as “设为当前版本” in `/admin/`, then verifies the channel's public `latest` endpoint. The schedule only runs once the workflow exists on the default branch, and the `release` environment must not require manual approval.
 
 ### Deploy only the site
 
@@ -289,7 +293,7 @@ The workflow uses the `release` GitHub Environment, so secrets can be scoped the
 
 `versionCode` is the authoritative update value. Every release for an app/channel must have a higher `versionCode` than the currently published manifest; the workflow refuses to publish otherwise.
 
-`versionName` is the full display version, for example `0.3.1_凯美瑞A导航适配版_0.1.0`, and is used for the APK name, asset directory and release snapshot. Builds that reuse a `versionName` overwrite the same release snapshot, so publish each build under a distinct display version. The short `version` (for example `0.3.1`) is used for git tags. Changing only the descriptive suffix creates a separate history entry, but clients still compare `versionCode`, which must increase.
+`versionName` is the display version, for example `DiPlay凯美瑞A导航适配版_0.6.7`, `DiPlay凯美瑞A导航适配版_0.6.7-beta.01` or `DiPlay凯美瑞A导航适配版_0.6.7-alpha.01`, and is used for the APK name, asset directory and release snapshot. Builds that reuse a `versionName` overwrite the same release snapshot, so publish each build under a distinct display version. `version` is the short semver form behind the prefix (for example `0.6.7-beta.01`) and is used for git tags. Clients compare `versionCode`, which must increase; the workflows derive it from the version name as `x*100000000 + y*1000000 + z*10000 + stage*1000 + sequence` (alpha=0, beta=5, stable=9). Prerelease branches (`alpha/x.y.z`, `beta/x.y.z`) are built daily by `.github/workflows/prerelease-daily.yml`, which skips branches without new commits, allocates the next `NN`, and automatically promotes the new snapshot to the channel's current version.
 
 ## Adding another app
 

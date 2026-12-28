@@ -13,15 +13,59 @@ plugins {
 val sourceOnlyBuild = providers.gradleProperty("diplaySourceOnly").map { it.toBooleanStrict() }.getOrElse(false)
 val requestedUpdateChannel = providers.gradleProperty("diplayUpdateChannel").orNull
     ?: providers.environmentVariable("DIPLAY_UPDATE_CHANNEL").orNull
-require(requestedUpdateChannel == null || requestedUpdateChannel in setOf("stable", "beta")) {
-    "diplayUpdateChannel must be stable or beta"
+require(requestedUpdateChannel == null || requestedUpdateChannel in setOf("stable", "beta", "alpha")) {
+    "diplayUpdateChannel must be stable, beta or alpha"
 }
+
+// Release version names: x.y.z (stable), x.y.z-alpha.NN and x.y.z-beta.NN (two-digit sequence).
+// versionCode is derived from the name so prereleases sort below their own stable release
+// and above the previous release:
+//   versionCode = x*100_000_000 + y*1_000_000 + z*10_000 + stage*1_000 + sequence
+//   stage: alpha = 0, beta = 5, stable = 9; sequence: alpha/beta NN (01-999).
+val releaseVersionPattern = Regex("""(\d+)\.(\d+)\.(\d+)(?:-(alpha|beta)(?:\.(\d+))?)?(?![0-9])""")
+
+fun versionCodeFor(name: String): Int {
+    val match = releaseVersionPattern.find(name)
+        ?: error("versionName must contain x.y.z, x.y.z-alpha.NN or x.y.z-beta.NN: $name")
+    val major = match.groupValues[1].toInt()
+    val minor = match.groupValues[2].toInt()
+    val patch = match.groupValues[3].toInt()
+    val stageName = match.groupValues[4]
+    val sequence = match.groupValues[5].ifEmpty { "0" }.toIntOrNull()
+        ?: error("versionName has an invalid prerelease sequence: $name")
+    require(major in 0..20 && minor in 0..99 && patch in 0..99) {
+        "version must be within 0.0.0-20.99.99: $name"
+    }
+    require(sequence in 0..999) { "prerelease sequence must be 0-999: $name" }
+    if (stageName == "alpha" || stageName == "beta") {
+        require(sequence in 1..999) { "prerelease versionName must end with -$stageName.NN: $name" }
+    }
+    val stage = when (stageName) {
+        "alpha" -> 0
+        "beta" -> 5
+        "" -> 9
+        else -> error("Unsupported version stage in name: $name")
+    }
+    val versionCode = major * 100_000_000 + minor * 1_000_000 + patch * 10_000 + stage * 1_000 + sequence
+    require(versionCode in 1..2_100_000_000) { "versionCode $versionCode is outside the Android range: $name" }
+    return versionCode
+}
+
+val requestedVersionName = (providers.gradleProperty("diplayVersionName").orNull
+    ?: providers.environmentVariable("DIPLAY_VERSION_NAME").orNull)?.trim()?.takeIf { it.isNotEmpty() }
+
+// The source carries the base x.y.z; CI passes the full prerelease name for alpha/beta builds.
+val defaultVersionName = "DiPlay凯美瑞A导航适配版_0.6.7"
+val baseVersionName = requestedVersionName ?: defaultVersionName
+
 fun updateChannelFor(buildType: String): String =
     requestedUpdateChannel ?: if (buildType == "debug") "beta" else "stable"
 
-// Beta artifacts carry it in the version name itself; an official release stays unsuffixed.
-fun versionSuffixFor(buildType: String): String? =
-    if (updateChannelFor(buildType) == "beta") "-beta" else null
+if (requestedUpdateChannel == "alpha" || requestedUpdateChannel == "beta") {
+    require(releaseVersionPattern.find(baseVersionName)?.groupValues?.get(4) == requestedUpdateChannel) {
+        "diplayUpdateChannel=$requestedUpdateChannel requires a versionName like x.y.z-$requestedUpdateChannel.NN"
+    }
+}
 
 // Local builds bundle the project-local identity by default. Keep it outside Git.
 // DIPLAY_AUTH_ASSETS_DIR can explicitly select a different runtime identity directory.
@@ -40,8 +84,8 @@ android {
         applicationId = "com.gtmc.app.fengyunyx.b819"
         minSdk = 23
         targetSdk = 37
-        versionCode = 6006
-        versionName = "DiPlay凯美瑞A导航适配版_0.6.6"
+        versionCode = versionCodeFor(baseVersionName)
+        versionName = baseVersionName
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
     }
 
@@ -63,11 +107,9 @@ android {
     buildTypes {
         debug {
             manifestPlaceholders["updateChannel"] = updateChannelFor("debug")
-            versionNameSuffix = versionSuffixFor("debug")
         }
         release {
             manifestPlaceholders["updateChannel"] = updateChannelFor("release")
-            versionNameSuffix = versionSuffixFor("release")
             optimization {
                 enable = false
             }
@@ -147,6 +189,16 @@ tasks.register("assembleStandaloneDebug") {
     group = "build"
     description = "Build a standalone car-test APK with explicitly provisioned authentication."
     dependsOn(verifyStandaloneAuthentication, "assembleDebug")
+}
+
+tasks.register("printVersion") {
+    group = "help"
+    description = "Print the resolved versionName and derived versionCode."
+    val name = baseVersionName
+    val code = versionCodeFor(baseVersionName)
+    doLast {
+        println("versionName=$name versionCode=$code")
+    }
 }
 
 val releaseMergedManifest = layout.buildDirectory.file(

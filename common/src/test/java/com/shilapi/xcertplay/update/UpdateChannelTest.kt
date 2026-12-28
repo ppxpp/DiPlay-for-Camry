@@ -50,9 +50,22 @@ class UpdateChannelTest {
         assertEquals(UpdateChannel.STABLE, UpdateChannelStore.load(context))
     }
 
+    @Test fun alphaBuildDefaultsToAlphaUntilTheUserChooses() {
+        appInfo().metaData = Bundle().apply {
+            putString(UpdateChannelStore.BUILD_CHANNEL_META_DATA, "alpha")
+        }
+
+        assertEquals(UpdateChannel.ALPHA, UpdateChannelStore.load(context))
+        assertEquals(null, UpdateChannelStore.selected(context))
+
+        UpdateChannelStore.save(context, UpdateChannel.BETA)
+        assertEquals(UpdateChannel.BETA, UpdateChannelStore.load(context))
+    }
+
     @Test fun eachChannelUsesItsOwnLatestManifest() {
         assertTrue(UpdateClient.releasesUrl(UpdateChannel.STABLE).endsWith("/android/stable/latest"))
         assertTrue(UpdateClient.releasesUrl(UpdateChannel.BETA).endsWith("/android/beta/latest"))
+        assertTrue(UpdateClient.releasesUrl(UpdateChannel.ALPHA).endsWith("/android/alpha/latest"))
     }
 
     @Test fun theClientIdIsSentAsAnEncodedQueryParameter() {

@@ -167,7 +167,11 @@ object ConnectionAnalytics {
             "hotspot_mode" to if (wireless) mode.name.lowercase() else "not_applicable",
             "vehicle_adaptation" to vehicle.toString(),
             "mfi_provider" to AirPlayPersistence.loadMfiTarget(app).name.lowercase(),
-            "release_track" to if (BuildConfig.DEBUG) "internal" else if (version.endsWith("-beta")) "beta" else "stable",
+            "release_track" to if (BuildConfig.DEBUG) "internal" else when {
+                version.contains("-alpha") -> "alpha"
+                version.contains("-beta") -> "beta"
+                else -> "stable"
+            },
             "hotspot_state" to if (wireless) "unknown" else "not_applicable",
             "bt_initial_state" to if (wireless) "unknown" else "not_applicable")
     }

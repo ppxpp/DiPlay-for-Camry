@@ -2590,8 +2590,11 @@ open class CarPlayHostActivity : ComponentActivity() {
         }
         val updateNotice = cachedUpdateRelease()?.let { release ->
             val title = getString(
-                if (UpdateChannelStore.load(this) == UpdateChannel.BETA) R.string.update_available_connection_beta
-                else R.string.update_available_connection,
+                when (UpdateChannelStore.load(this)) {
+                    UpdateChannel.BETA -> R.string.update_available_connection_beta
+                    UpdateChannel.ALPHA -> R.string.update_available_connection_alpha
+                    else -> R.string.update_available_connection
+                },
                 release.tagName,
             )
             WaitingUpdateNotice(this, title, getString(R.string.update_available_connection_action)) {

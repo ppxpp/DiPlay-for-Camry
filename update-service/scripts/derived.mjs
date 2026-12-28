@@ -142,7 +142,12 @@ export async function rebuildDerived({ client, metaBucket, appId, platform, chan
   const liveBeta = isManifest(beta) ? beta : null;
   // The current release is judged on its own, so a release that was just
   // switched off never falls back to itself.
-  const current = channel === "stable" ? live : liveBeta;
+  const rawChannelLive = channel === "stable"
+    ? stable
+    : channel === "beta"
+      ? beta
+      : await getJson(client, metaBucket, `apps/${appId}/${platform}/${channel}/latest.json`);
+  const current = isManifest(rawChannelLive) ? rawChannelLive : null;
   const fullRollout = pickLatestAll(
     manifests.filter((manifest) => !current || manifest.version !== current.version),
   );
@@ -152,11 +157,19 @@ export async function rebuildDerived({ client, metaBucket, appId, platform, chan
     manifest: fullRollout,
   });
 
-  const otherChannel = channel === "stable" ? "beta" : "stable";
-  const otherAll = await getJson(client, metaBucket, `apps/${appId}/${platform}/${otherChannel}/latest-all.json`);
+  // latest-any stays a stable/beta view for clients that cannot choose a
+  // channel; other channels (alpha) only update their own pointer.
+  const [stableAll, betaAll] = await Promise.all([
+    channel === "stable"
+      ? { schemaVersion: 1, manifest: fullRollout }
+      : getJson(client, metaBucket, `apps/${appId}/${platform}/stable/latest-all.json`),
+    channel === "beta"
+      ? { schemaVersion: 1, manifest: fullRollout }
+      : getJson(client, metaBucket, `apps/${appId}/${platform}/beta/latest-all.json`),
+  ]);
   const all = {
-    ...(otherAll?.schemaVersion === 1 ? { [`${otherChannel}All`]: otherAll.manifest ?? null } : {}),
-    [`${channel}All`]: fullRollout,
+    ...(stableAll?.schemaVersion === 1 ? { stableAll: stableAll.manifest ?? null } : {}),
+    ...(betaAll?.schemaVersion === 1 ? { betaAll: betaAll.manifest ?? null } : {}),
   };
   await putJson(client, metaBucket, `apps/${appId}/${platform}/latest-any.json`, {
     schemaVersion: 1,

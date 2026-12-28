@@ -5,7 +5,7 @@ export const SECURITY_SCHEMA_VERSION = 1;
 export const SECURITY_DRAFT_KEY = "apps/diplay/android/security/draft.json";
 export const SECURITY_PUBLISHED_KEY = "apps/diplay/android/security/published.json";
 
-export type SecurityChannel = "stable" | "beta";
+export type SecurityChannel = "stable" | "beta" | "alpha";
 export type SecurityTrustState = "official" | "unknown" | "untrusted";
 export type SecuritySeverity = "info" | "warning" | "critical";
 export type SecurityDisplay = "ALWAYS" | "ONCE" | "ONCE_PER_DAY" | "ONCE_PER_VERSION";
@@ -71,7 +71,7 @@ const ID = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const CLIENT_ID = /^[A-Za-z0-9_-]{1,64}$/;
 const REASON = /^[a-z0-9][a-z0-9_:-]{0,63}$/;
 const TRUST_STATES = new Set<SecurityTrustState>(["official", "unknown", "untrusted"]);
-const CHANNELS = new Set<SecurityChannel>(["stable", "beta"]);
+const CHANNELS = new Set<SecurityChannel>(["stable", "beta", "alpha"]);
 const SEVERITIES = new Set<SecuritySeverity>(["info", "warning", "critical"]);
 const DISPLAYS = new Set<SecurityDisplay>(["ALWAYS", "ONCE", "ONCE_PER_DAY", "ONCE_PER_VERSION"]);
 
@@ -148,7 +148,7 @@ function parseConditions(value: unknown): SecurityConditions | null {
     conditions.reasons = values;
   }
   if (input.channels !== undefined) {
-    const values = uniqueStrings(input.channels, 2, /^[a-z]+$/);
+    const values = uniqueStrings(input.channels, 3, /^[a-z]+$/);
     if (!values || values.some((item) => !CHANNELS.has(item as SecurityChannel))) return null;
     conditions.channels = values as SecurityChannel[];
   }

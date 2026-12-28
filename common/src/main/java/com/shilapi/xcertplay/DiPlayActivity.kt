@@ -1550,8 +1550,11 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
         })
         availableUpdate?.let { release ->
             val message = getString(
-                if (UpdateChannelStore.load(this) == UpdateChannel.BETA) R.string.update_available_home_beta
-                else R.string.update_available_home,
+                when (UpdateChannelStore.load(this)) {
+                    UpdateChannel.BETA -> R.string.update_available_home_beta
+                    UpdateChannel.ALPHA -> R.string.update_available_home_alpha
+                    else -> R.string.update_available_home
+                },
                 release.tagName,
             )
             val tint = { alpha: Int -> (WARNING and 0x00FFFFFF) or (alpha shl 24) }
@@ -3743,10 +3746,18 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
         }
         val container = column().apply { setPadding(0, dp(12), 0, 0) }
         updateChannelControl(container)
-        if (UpdateChannelStore.load(this) == UpdateChannel.BETA) {
-            container.addView(label(getString(R.string.settings_update_beta_warning), 14, MUTED).apply {
-                setPadding(0, 0, 0, dp(8))
-            })
+        when (UpdateChannelStore.load(this)) {
+            UpdateChannel.BETA -> container.addView(
+                label(getString(R.string.settings_update_beta_warning), 14, MUTED).apply {
+                    setPadding(0, 0, 0, dp(8))
+                },
+            )
+            UpdateChannel.ALPHA -> container.addView(
+                label(getString(R.string.settings_update_alpha_warning), 14, MUTED).apply {
+                    setPadding(0, 0, 0, dp(8))
+                },
+            )
+            else -> Unit
         }
         container.addView(label(getString(R.string.settings_update_flavor_note), 14, MUTED).apply {
             setPadding(0, 0, 0, dp(8))

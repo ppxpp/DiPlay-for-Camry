@@ -7,7 +7,8 @@ import com.shilapi.xcertplay.host.R
 /** A published update line. The selected channel is the only manifest the app checks. */
 internal enum class UpdateChannel(val apiName: String, val labelRes: Int) {
     STABLE("stable", R.string.update_channel_stable),
-    BETA("beta", R.string.update_channel_beta);
+    BETA("beta", R.string.update_channel_beta),
+    ALPHA("alpha", R.string.update_channel_alpha);
 
     companion object {
         fun fromApiName(value: String?): UpdateChannel? =
@@ -38,9 +39,9 @@ internal object UpdateChannelStore {
     }
 
     /**
-     * The app manifest carries the channel this APK was built for. CI sets it to beta for
-     * release-signed beta artifacts and to stable for official releases. A build without an
-     * explicit stable marker is treated as beta so only the stable channel opts into stable.
+     * The app manifest carries the channel this APK was built for. CI sets it to alpha, beta
+     * or stable for the matching release artifacts. A build without an explicit marker is
+     * treated as beta so only the stable channel opts into stable.
      */
     private fun buildDefault(context: Context): UpdateChannel =
 
