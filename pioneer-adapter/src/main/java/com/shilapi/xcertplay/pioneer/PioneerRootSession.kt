@@ -50,7 +50,8 @@ object PioneerRootSession {
         Thread({
             try {
                 // The firmware Binder is used only to bootstrap this single Java root host.
-                val command = "CLASSPATH=${PioneerRootDispatcher.quote(app.applicationInfo.sourceDir)} /system/bin/app_process -Xcompiler-option --compiler-filter=interpret-only /system/bin " +
+                // -Xnodex2oat avoids a multi-minute dex2oat run for the updated APK before the helper can publish READY.
+                val command = "CLASSPATH=${PioneerRootDispatcher.quote(app.applicationInfo.sourceDir)} /system/bin/app_process -Xnodex2oat -Xcompiler-option --compiler-filter=interpret-only /system/bin " +
                     "com.shilapi.xcertplay.pioneer.PioneerRootSessionHelper ${PioneerRootDispatcher.quote(file.path)} </dev/null >/dev/null 2>&1 &"
                 PioneerRootDispatcher.dispatch(command)
                 val deadline = now + 60_000
