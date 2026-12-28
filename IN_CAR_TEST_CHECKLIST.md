@@ -1,8 +1,8 @@
 # 下次上车实测验证清单
 
-- 分支：`feature/070`
-- 基线：`origin/feature/070`（`556fad919`）
-- 已包含：PR #76（`07b8a11b3`）、PR #77（`243b9b5bf`），以及本次新增的 6 个修复提交：
+- 分支：`alpha/0.7.0`（0.7.0 预发布分支，后续测试都在此分支）
+- 基线：`origin/alpha/0.7.0`（`3027f6a50`，`build(release): 版本号升级到 0.7.0`）
+- 已包含：PR #76（`07b8a11b3`）、PR #77（`243b9b5bf`）、alpha/beta 预发布渠道（`b52cad09f`）、0.7.0 版本号，以及 6 个修复提交：
   - `cd9a3c170` 启动门禁、断线重连与会话恢复（`reconnectAfterLoss`、重连退避/上限、`adopt` 限次、开机连接模式）
   - `13f1a9ba1` 有线启动：NCM 链路 18s 仍未打开时重发启动请求
   - `73fcf32aa` 音频：恢复无线短缓冲档位、USB 默认 100ms、仪表媒体瞬时失败指数退避重试
@@ -34,8 +34,9 @@
 
 - APK：`mobile/build/outputs/apk/debug/mobile-debug.apk`
 - 包名：`com.gtmc.app.fengyunyx.b819`
-- 版本：`versionCode=6006`，`versionName=DiPlay凯美瑞A导航适配版_0.6.6-beta`
-- APK SHA-256：`02e4edcf4464994365d3ef84f962c3ef8beb8615549cfe7c02e5bb24aed0a50a`（构建自 `556fad919`）
+- 版本：`versionCode=7009000`，`versionName=DiPlay凯美瑞A导航适配版_0.7.0`
+- APK SHA-256：`b188b770bde2e138bbb807cae365a67e9febd46513ee3d25cf3124fb86ee929f`（本地 debug 构建自 `3027f6a50`）
+  - 本地 debug 构建 `updateChannel=beta`；CI 每日预发布（`.github/workflows/prerelease-daily.yml`）出的 alpha 包为 `DiPlay凯美瑞A导航适配版_0.7.0-alpha.NN`、`updateChannel=alpha`（版本号序列由 CI 递增）
 - 签名证书：`CN=CarPlay Local, OU=Dev, O=Local, L=Local, ST=Local, C=CN`
 - 签名证书 SHA-256：`bd533a880399f5bf12cd72dcca6714bb634f92ada3dc6ba00492ced71020d7c6`
 - APK 已内置：`assets/offline-mfi/identity.pk8`、`assets/offline-mfi/certificate.p7b`、HUD injector/host 与 `pioneer-card-logo.js`。
