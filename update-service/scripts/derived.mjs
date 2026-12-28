@@ -37,6 +37,7 @@ export function buildReleaseIndex(appId, platform, channel, manifests, now = new
         key: artifact.key,
         ...(artifact.sha256 ? { sha256: artifact.sha256 } : {}),
         ...(artifact.size !== undefined ? { size: artifact.size } : {}),
+        ...(artifact.mirrors?.length ? { mirrors: artifact.mirrors } : {}),
       })),
     }));
   return {

@@ -1,5 +1,5 @@
 import type { Env } from "../../../../../../_shared/management";
-import { assetUrl, jsonWithEtag } from "../../../../../../_shared/management";
+import { jsonWithEtag, resolveArtifactUrls } from "../../../../../../_shared/management";
 import { openReleaseFor } from "../../../../../../_shared/derived";
 
 const SLUG = /^[a-z0-9][a-z0-9-]{0,63}$/;
@@ -24,14 +24,19 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env, params })
   const arch = archParam;
   const selected = arch ? stored.artifacts.filter((artifact) => !artifact.arch || artifact.arch === "universal" || artifact.arch === arch) : stored.artifacts;
   if (!selected.length) return jsonWithEtag(request, { error: "artifact_not_found" }, 404);
-  const artifacts = selected.map((artifact) => ({
-    name: artifact.name,
-    ...(artifact.arch ? { arch: artifact.arch } : {}),
-    url: assetUrl(base, artifact.key),
-    checksumsUrl: assetUrl(base, artifact.checksumsKey),
-    ...(artifact.sha256 ? { sha256: artifact.sha256 } : {}),
-    ...(artifact.size !== undefined ? { size: artifact.size } : {}),
-  }));
+  const artifacts = selected.map((artifact) => {
+    const urls = resolveArtifactUrls(base, artifact, env.ASSET_MIRROR_MODE);
+    return {
+      name: artifact.name,
+      ...(artifact.arch ? { arch: artifact.arch } : {}),
+      url: urls.url,
+      checksumsUrl: urls.checksumsUrl,
+      ...(urls.fallbackUrl ? { fallbackUrl: urls.fallbackUrl } : {}),
+      ...(urls.fallbackChecksumsUrl ? { fallbackChecksumsUrl: urls.fallbackChecksumsUrl } : {}),
+      ...(artifact.sha256 ? { sha256: artifact.sha256 } : {}),
+      ...(artifact.size !== undefined ? { size: artifact.size } : {}),
+    };
+  });
   if (artifacts.some((artifact) => !artifact.url || !artifact.checksumsUrl)) return jsonWithEtag(request, { error: "invalid_manifest" }, 502);
   return jsonWithEtag(request, { schemaVersion: stored.schemaVersion, appId, platform, channel, version: stored.version,
     versionName: stored.versionName ?? stored.version, versionCode: stored.versionCode, publishedAt: stored.publishedAt,

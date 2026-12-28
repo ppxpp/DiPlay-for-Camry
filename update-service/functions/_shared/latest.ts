@@ -1,6 +1,7 @@
 import {
   isManifest as isManagedManifest,
   mayDeliver,
+  resolveArtifactUrls,
   type StoredManifest,
 } from "./management";
 import { isOpenDelivery, readLatestAll } from "./derived";
@@ -8,6 +9,7 @@ import { isOpenDelivery, readLatestAll } from "./derived";
 export interface Env {
   META: R2Bucket;
   ASSET_BASE_URL: string;
+  ASSET_MIRROR_MODE?: string;
 }
 
 interface LegacySnapshot {
@@ -37,14 +39,6 @@ function json(body: unknown, status = 200): Response {
       "x-content-type-options": "nosniff",
     },
   });
-}
-
-function assetUrl(base: string, key: string): string | null {
-  const segments = key.split("/");
-  if (key.startsWith("/") || segments.some((segment) => segment === ".." || segment === "")) {
-    return null;
-  }
-  return `${base.replace(/\/+$/, "")}/${segments.map(encodeURIComponent).join("/")}`;
 }
 
 function isManifest(value: unknown): value is StoredManifest {
@@ -252,14 +246,15 @@ export async function latestManifestResponse(
 
   const artifacts = [];
   for (const artifact of selected) {
-    const url = assetUrl(base, artifact.key);
-    const checksumsUrl = assetUrl(base, artifact.checksumsKey);
-    if (!url || !checksumsUrl) return json({ error: "invalid_manifest" }, 502);
+    const urls = resolveArtifactUrls(base, artifact, env.ASSET_MIRROR_MODE);
+    if (!urls.url || !urls.checksumsUrl) return json({ error: "invalid_manifest" }, 502);
     artifacts.push({
       name: artifact.name,
       ...(artifact.arch ? { arch: artifact.arch } : {}),
-      url,
-      checksumsUrl,
+      url: urls.url,
+      checksumsUrl: urls.checksumsUrl,
+      ...(urls.fallbackUrl ? { fallbackUrl: urls.fallbackUrl } : {}),
+      ...(urls.fallbackChecksumsUrl ? { fallbackChecksumsUrl: urls.fallbackChecksumsUrl } : {}),
       ...(artifact.sha256 ? { sha256: artifact.sha256 } : {}),
       ...(artifact.size !== undefined ? { size: artifact.size } : {}),
     });

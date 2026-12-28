@@ -38,7 +38,22 @@
           "key": { "type": "string", "minLength": 1 },
           "checksumsKey": { "type": "string", "minLength": 1 },
           "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
-          "size": { "type": "integer", "minimum": 0 }
+          "size": { "type": "integer", "minimum": 0 },
+          "mirrors": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["type", "url", "checksumsUrl"],
+              "properties": {
+                "type": { "type": "string", "minLength": 1 },
+                "repo": { "type": "string", "minLength": 1 },
+                "tag": { "type": "string", "minLength": 1 },
+                "assetName": { "type": "string", "minLength": 1 },
+                "url": { "type": "string", "format": "uri" },
+                "checksumsUrl": { "type": "string", "format": "uri" }
+              }
+            }
+          }
         }
       }
     }

@@ -1,6 +1,6 @@
 import {
-  assetUrl,
   json,
+  resolveArtifactUrl,
   type StoredManifest,
 } from "./management";
 import { openReleaseFor } from "./derived";
@@ -8,6 +8,7 @@ import { openReleaseFor } from "./derived";
 export interface InstallKitEnv {
   META: R2Bucket;
   ASSET_BASE_URL: string;
+  ASSET_MIRROR_MODE?: string;
 }
 
 export interface KitFile {
@@ -231,7 +232,8 @@ async function buildDiplayApp(
   const artifact = pickArtifact(latest.manifest);
   if (!artifact) return { error: json({ error: "diplay_artifact_not_found" }, 503) };
 
-  const downloadUrl = assetUrl(base, artifact.key);
+  const resolved = resolveArtifactUrl(base, artifact, env.ASSET_MIRROR_MODE);
+  const downloadUrl = resolved.url;
   if (!downloadUrl) return { error: json({ error: "invalid_manifest" }, 502) };
 
   const app: KitApp = {

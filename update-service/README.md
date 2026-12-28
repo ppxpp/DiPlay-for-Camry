@@ -202,6 +202,41 @@ explicit in-app channel choice still overrides the build default.
 
 Use `--dry-run` to print the plan without writing R2.
 
+### CNB Release mirror (mainland China downloads)
+
+The DiPlay release workflows (`release.yml` and `prerelease-daily.yml`) also upload every APK to
+the public CNB repository `sziit-coding/mgulu/diplay-releases` as a Release attachment
+(`tag = v{APP_VERSION}`, assets `diplay-camry-a-{APP_VERSION}.apk` and `SHA256SUMS.txt`), then
+record the verified URLs in the snapshot manifest:
+
+```json
+"artifacts": [{
+  "...": "...",
+  "mirrors": [{
+    "type": "cnb-release",
+    "repo": "sziit-coding/mgulu/diplay-releases",
+    "tag": "v0.7.0",
+    "assetName": "diplay-camry-a-0.7.0.apk",
+    "url": "https://cnb.cool/sziit-coding/mgulu/diplay-releases/-/releases/download/v0.7.0/diplay-camry-a-0.7.0.apk",
+    "checksumsUrl": "https://cnb.cool/sziit-coding/mgulu/diplay-releases/-/releases/download/v0.7.0/SHA256SUMS.txt"
+  }]
+}]
+```
+
+`latest`, `public-latest`, `releases` and `install-kits` serve a valid mirror URL as `url` /
+`checksumsUrl` and add `fallbackUrl` / `fallbackChecksumsUrl` pointing at the R2 origin. Mirror
+URLs are only accepted when they are plain `https://cnb.cool/.../-/releases/download/...` URLs
+for the recorded repository; invalid entries are ignored and the R2 origin is served instead.
+Older clients keep reading `url`, so they move to the mirror without an app update.
+
+- `ASSET_MIRROR_MODE` in `wrangler.toml` `[vars]`: `cnb-first` (default) or `origin-only`. Set
+  `origin-only` and redeploy the Pages project to revert every channel to the R2 origin without
+  republishing manifests.
+- `CNB_MIRROR_REQUIRED` repository variable: `false` (default) lets a release continue with the
+  R2 origin when the CNB upload fails; `true` fails the workflow before the manifest is written.
+- The CNB repository must exist with a `main` branch (Release `target_commitish`).
+- Admin `DELETE` only removes R2 objects; CNB Release attachments stay until removed manually.
+
 ### Restore a release snapshot
 
 If a snapshot was overwritten, restore it from an artifact that still exists in R2. The script copies the artifact into the versionName directory, writes `SHA256SUMS.txt`, and writes `releases/{versionName}.json`; it does not change `latest.json`:
@@ -276,6 +311,7 @@ Repository secrets:
 | `R2_SECRET_ACCESS_KEY` | R2 write secret |
 | `CLOUDFLARE_API_TOKEN` | Cloudflare Pages deployment (Pages Edit) |
 | `BAIDU_PUSH_TOKEN` | Optional; Baidu 普通收录 API token for automatic URL push |
+| `CNB_RELEASE_TOKEN` | CNB access token with `repo-release:rw` for the release mirror repository |
 
 Repository variables:
 
@@ -284,6 +320,8 @@ Repository variables:
 | `R2_ASSETS_BUCKET` | `gtmc-app-updates-assets-prod` |
 | `R2_META_BUCKET` | `gtmc-app-updates-meta-prod` |
 | `UPDATE_API_BASE` | `https://upd.example.com` |
+| `CNB_RELEASE_REPO` | `sziit-coding/mgulu/diplay-releases` |
+| `CNB_MIRROR_REQUIRED` | `false` (set `true` to fail a release when the CNB upload fails) |
 
 `UPDATE_API_BASE` is the public origin used by the verification step; the workflow appends the `/api/v1/...` path itself.
 
