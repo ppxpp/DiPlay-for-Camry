@@ -1,31 +1,81 @@
 # 下次上车实测验证清单
 
-- 分支：`feat/connection-speed`
-- 基线：`origin/feature/070`（`7efcfd104`）
-- 截至提交：`5c5891843`（审查问题修复）
-- 日期：2026-12-27
-- 范围：连接速度优化、设备切换、USB 拔出切无线、方向盘 key_manager 直连（切歌/电话/Siri/播放暂停/提示音）、仪表歌曲显示 + 0152 补丁 + 音源图标、HUD 导航（引导模式/距离档位/角度路口/图标）。
+- 分支：`feature/070`
+- 基线：`origin/feature/070`（`243b9b5bf`，合并 PR #77 后）
+- 已包含：PR #76（`07b8a11b3`）、PR #77（`243b9b5bf`）
+- 日期：2026-12-28
+- 范围：连接速度优化、设备切换、USB 拔出切无线、方向盘 `key_manager` 直连（切歌/电话/Siri/播放暂停/提示音）、仪表歌曲显示 + 0152 补丁 + 音源图标、HUD 导航、桌面卡片状态/导航目的地/距离精度、AP 断开与 CarPlay 断开回桌面、蓝牙重连修复。
 
-> 本轮已修复并推送：H1 拔线自动重连、H2 并行 bootstrap latch 释放、M1 会话闸门复位、M2 手动断开保护、M3 开机标识 boot_id、M7/L1 死代码清理、L2 取消回滚、L4 开机探测原子标志、L5 写盘 apply、L7 BT 早失败短路；方向盘 onWheelKey 必填 / downTime<=0 不去重 / 注册二次校验 / 计数按会话 / stale 日志；HUD 无 type 帧字段合并。
+> 本轮已修复并合入：H1 拔线自动重连、H2 并行 bootstrap latch 释放、M1 会话闸门复位、M2 手动断开保护、M3 开机标识 boot_id、M7/L1 死代码清理、L2 取消回滚、L4 开机探测原子标志、L5 写盘 apply、L7 BT 早失败短路；方向盘 onWheelKey 必填 / downTime<=0 不去重 / 注册二次校验 / 计数按会话 / stale 日志；HUD 无 type 帧字段合并；桌面卡片与导航距离显示；AP/蓝牙断开回桌面及 CarPlay 启动后蓝牙重连修复。
 >
-> 仍需实车/参考确认或决策的项已在下文标注 ⚠️。
+> 仍需实车/参考确认或决策的项已在下文标注 ⚠️。root card-logo 注入当前由 `PioneerCardLogoHelper` 的 `RUNTIME_COMPATIBILITY_VERIFIED=false` 主动禁用，本轮以桌面卡片广播 UI 为验收对象，不以 root logo 注入为通过条件。
+
+## 本次测试约束（2026-12-28）
+
+- **不测试重启类场景**：重启车机、重新开机、重启 DiPlay/应用/进程、重启后恢复等。D1–D4、D6 及 I9 中涉及开机/包替换的步骤本次跳过；A1 仅记录当前会话首次连接，不额外重启应用。
+- **不测试必须由测试人手动参与、干预的场景**：例如手动物理插拔 USB、手动切换手机、手动拨打电话/Siri、手动重启或修改系统设置等。若某项只能人工完成，在清单中标记 `跳过（人工干预）`，不计为失败；可通过 ADB、页面控件或自动脚本触发且无需人工干预的项目仍执行。
+- **需要测试人观察反馈时使用页面弹窗**：
+  - 由车机页面弹出询问，不在终端临时口头询问；
+  - 按钮必须容易点击：单按钮高度不少于 `56dp`，整行按钮或宽度不少于 `160dp`，按钮间距充足，不使用小复选框或精细控件；
+  - 每个问题提供足够场景备选：至少包含 `正常/符合预期`、`异常/不符合预期`、`未观察到`、`不确定/跳过`，并按场景补充典型异常选项（如 `显示错误`、`无显示/黑屏`、`卡顿/延迟`、`闪退/崩溃`、`仅部分显示` 等）；
+  - 不要求输入文字，不弹出输入法；选择结果写入测试记录并尽量附对应日志片段。
 
 ## 实测准备
 
-- 开启 DiPlay 诊断日志。
-- `adb logcat` 过滤标签：`DiPlay-Vehicle`、`DiPlay-MeterSong`、`DiPlay-Pioneer-Navi`、`PioneerBeep`、`DiPlayBootPhone`、`DiPlayPhoneWake`、`meterpatch`。
-- `diplay_debug.py --adb status` 查看 `steeringWheel`（policy/state/commands/error）。
-- 全程停车状态逐项操作；记录每项 通过 / 失败 / 现象。
+### 已准备的测试 APK
+
+- APK：`mobile/build/outputs/apk/debug/mobile-debug.apk`
+- 包名：`com.gtmc.app.fengyunyx.b819`
+- 版本：`versionCode=6006`，`versionName=DiPlay凯美瑞A导航适配版_0.6.6-beta`
+- APK SHA-256：`f045086affa00bb0e0cfa14338acaab13e94e69620ca6a0a42d80a6b5c2d8dbe`
+- 签名证书：`CN=CarPlay Local, OU=Dev, O=Local, L=Local, ST=Local, C=CN`
+- 签名证书 SHA-256：`bd533a880399f5bf12cd72dcca6714bb634f92ada3dc6ba00492ced71020d7c6`
+- APK 已内置：`assets/offline-mfi/identity.pk8`、`assets/offline-mfi/certificate.p7b`、HUD injector/host 与 `pioneer-card-logo.js`。
+
+### 连接车机与安装
+
+```sh
+cd <仓库工作区>/DiPlay-070
+adb devices -l                         # 确认车机 serial；有多个设备时后续命令都加 -s <serial>
+adb install -r mobile/build/outputs/apk/debug/mobile-debug.apk
+adb shell dumpsys package com.gtmc.app.fengyunyx.b819 | rg 'versionName|versionCode'
+```
+
+- 测试包使用工作区 `.signing` 签名（`CN=CarPlay Local...`）。仓库根 `diplay-signing.cer` 是另一张证书（`CN=DiPlay Local`，SHA-256 `68:06:F8:A4:22:E8:E9:2C:AC:A5:E9:AD:74:BC:2C:CB:50:69:C8:9F:3B:40:DE:BA:A2:11:48:8C:6E:7C:99:AD`）；若车机现有安装不是本测试包的同一签名，`install -r` 会失败，必须先确认签名，或卸载旧包后重装（会丢失应用数据和配对记录）。
+- 先确认 `adb devices -l` 中选中的是车机 serial，不要误装到当前连接的其他手机/测试设备。
+- 安装后确认包名、版本号和签名符合上面的记录。
+
+### 日志与记录
+
+- 开启 DiPlay 诊断日志（如果当前构建提供该开关）。
+- 车机上电/连接前先清空日志：
+
+```sh
+adb logcat -c
+adb logcat -v threadtime \
+  DiPlay-Vehicle:V DiPlay-MeterSong:V DiPlay-Pioneer-Navi:V \
+  PioneerBeep:V DiPlayBootPhone:V DiPlayPhoneWake:V \
+  DiPlay-PioneerCard:V DiPlay-CardLogo:V DiPlayAutoConnect:V \
+  DiPlay-HudFilter:V meterpatch:V *:S
+```
+
+- `python3 pioneer-adapter/tools/diplay_debug.py --adb status` 查看 `steeringWheel`（policy/state/commands/error）。
+- 全程停车状态逐项操作；记录每项 **通过 / 失败 / 现象**。临时记录放在 `agent_docs/temporary/`，不要写进 README 或提交到仓库。
+- 建议同时录屏或拍摄仪表/桌面卡片；失败项保留日志时间点和关键日志片段。
 
 ## A. 连接速度 / 并行 bootstrap
 
+> A2/A3 如必须由测试人手动制造 AP 失败或取消连接，则标记为 `跳过（人工干预）`。
+
 | # | 操作 | 预期 |
 |---|---|---|
-| A1 | 冷启动首次进 CarPlay | 一次成功出画面，无需退回重进；记录连接到出画面耗时 |
+| A1 | 冷启动首次进 CarPlay（仅记录当前会话，不额外重启应用） | 一次成功出画面，无需退回重进；记录连接到出画面耗时 |
 | A2 | 制造 AP 启动失败（先占用热点/关 Wi-Fi 再连） | BT 线程不卡 ~150s，快速报错并可重试（H2/L7） |
 | A3 | 连接中途取消/退出 | 无残留线程长占用，下次连接正常 |
 
 ## B. USB 拔出 → 无线重连（H1 重点）
+
+> 本次约束：B1–B4 需要手动物理插拔 USB；本次标记为 `跳过（人工干预）`，待后续人工场景补测。
 
 | # | 操作 | 预期 |
 |---|---|---|
@@ -36,6 +86,8 @@
 
 ## C. 手动断开保护（M2）
 
+> 本次如无法通过页面自动化触发“断开”操作，则本条目标记为 `跳过（人工干预）`。
+
 | # | 操作 | 预期 |
 |---|---|---|
 | C1 | 首页点“断开”后 60s 内拔线 | 不自动切无线 |
@@ -43,6 +95,8 @@
 | C3 | 断开 60s 后再拔线 | 按自动连接设置正常处理 |
 
 ## D. 开机选手机 / 设备切换
+
+> 本次跳过 D1–D6：D1–D4/D6 需要开机或重启车机，D5 需要手动切换手机。
 
 | # | 操作 | 预期 |
 |---|---|---|
@@ -54,6 +108,8 @@
 | D6 | 重启车机后再开机 | “本次在场”集合重新计算，不把上次开机的手机误判在场（M3） |
 
 ## E. 方向盘按键（key_manager 直连）
+
+> 本次跳过 E1–E11、E13（实车物理按键/电话/Siri 需要人工操作）；E12 可仅通过日志/ADB 检查状态。
 
 | # | 操作 | 预期 |
 |---|---|---|
@@ -72,6 +128,8 @@
 | E13 | 开启方向盘缩放/摇杆/自定义 Siri/播放键 | 这些功能优先，不被直连路由抢占 |
 
 ## F. 仪表歌曲 / 0152 补丁 / 音源图标
+
+> F4 为人工按键决策项，本次跳过；F1–F3 如无法自动触发播放或设置切换，则标记为 `跳过（人工干预）`。
 
 | # | 操作 | 预期 |
 |---|---|---|
@@ -92,6 +150,8 @@
 
 ## H. 稳定性 / 回归
 
+> H1 如需人工来电/切歌、H4 参考 APK 对照本次跳过；H2/H3 视环境自动执行。
+
 | # | 操作 | 预期 |
 |---|---|---|
 | H1 | 长时间播放 + 导航 + 来电交替 | 无崩溃/ANR，音频路由正确 |
@@ -99,12 +159,34 @@
 | H3 | 非先锋车型（如 BYD）回归 | 本次先锋改动不影响其原有方控/仪表逻辑 |
 | H4 ⚠️ | 对照参考 APK：M6（apModeReady/OEM policy 落盘）、M8（轮询提速） | 重启后 AP 频段/模式保持；连接耗时/失败率不劣化 |
 
+## I. 桌面卡片 / 断开回桌面 / 蓝牙重连（PR #77 重点）
+
+> I6–I8 如必须由测试人手动触发或干预，则标记为 `跳过（人工干预）`；可由日志、ADB 或自动广播触发时继续执行。
+> I9 中“开机/包替换后”步骤本次跳过（重启/重装类）；仅检查当前运行状态与 Usage Access 行为。
+
+| # | 操作 | 预期 |
+|---|---|---|
+| I1 | CarPlay 连接成功后回到车机桌面 | Pioneer 桌面卡片显示 `CarPlay 已连接`；表情/祝福语正常，不遮挡或误触桌面 |
+| I2 | 断开 CarPlay 后回到桌面 | 卡片显示 `CarPlay 未连接`；不要显示上一会话残留的目的地或导航状态 |
+| I3 | 在 CarPlay 导航中返回桌面 | 卡片显示 `距目的地 ...`；退出导航或没有路线时显示 `目的地：暂无导航` / `剩余距离待更新`；导航变化后卡片能刷新 |
+| I4 | 卡面距离精度 | <1km 显示米并四舍五入到 10m（995~999m 显示 `1000 m`）；≥1km 保留一位小数（`1.0 km`、`9.9 km`、`12.3 km`、`10.0 km`），10km 以上不再取整 |
+| I5 | 断开 CarPlay（Pioneer USB/音频会话结束或 transport error） | 自动退回桌面并清理 DiPlay 任务，不残留 CarPlayHostActivity；再次连接可恢复 |
+| I6 | 无线 Pioneer AP 断开（`AP_STA_CONNECT_CHANGED`，或站数归零） | 两次 `AP_STATION_COUNT=0` 确认后自动回桌面；Android 13+ 接收器正常收到广播且不崩溃；日志可核对 `returnToDesktopAfterDisconnect` |
+| I7 | CarPlay 已启动后再连接手机蓝牙 / 切换手机蓝牙 | 不应误跳转到 CarPlayHostActivity 或导致 CarPlay 无法连接；必要时手动点“连接手机”应使用当前车机蓝牙连接的 iPhone，并给出正确失败提示 |
+| I8 | Pioneer 串口启动返回 `-104` | 自动清理串口、重新确认目标 profile、重新注册并重试；最终成功或给出明确错误，不应卡死；日志可见 `Pioneer serial startCandidate result=[-104]` |
+| I9 | 开机/包替换后进入桌面，再进 DiPlay 返回桌面 | `PioneerCardStartupService` 正常启动；授予 Usage Access 时返回桌面触发一次卡片刷新（1.5s 防抖）；无权限时记录 `DiPlay-PioneerCard: Desktop detection requires usage access` 且不崩溃 |
+| I10 ⚠️ | 反复返回桌面 / 锁屏 / 切换应用 / 导航刷新 | 卡片刷新不刷屏、不卡顿；观察 `NavigationWidgetUpdater` 启动窗口后的刷新频率（由 `CarPlayGlance` 变化触发） |
+
 ## 实测后需反馈的现象
 
 - E6 电话接听/挂断方向相反。
 - G1 ARROWGUIDE 报错 / G3 图标错位。
 - D3/D4 双手机选机异常、把非 iPhone 当 iPhone。
-- 其它任何失败项：附对应 logcat 片段，便于按参考逻辑精修。
+- I1~I4 卡片文本、目的地或距离显示不刷新/错误，附桌面截图和 `DiPlay-PioneerCard` / `DiPlayAutoConnect` 日志。
+- I5/I6 断开后未回桌面、回桌面后 DiPlay 任务残留、AP 广播未触发或 `AP_STATION_COUNT` 探测异常。
+- I7 蓝牙重连后 CarPlay 仍无法连接、误跳转或没有失败提示。
+- I8 `-104` 重试仍未成功或出现串口状态机异常。
+- 其它任何失败项：附对应 logcat 片段和复现步骤，便于按参考逻辑精修。
 
 ## 本轮刻意未改（需参考 / 实车 / 决策）
 
@@ -114,3 +196,4 @@
 - HUD 方向 int 码 / `METER_GUIDE_STATE_ARROWGUIDE` 常量（无 SDK stub，需实车）。
 - 仪表 `onNowPlaying` 在 IAP2 帧线程持锁做同步 Binder（B2，继承设计，可考虑隔离到专用 worker）。
 - 仪表 `keyShow/togglePersist/showNow` 死代码（F4 决策项）。
+- root card-logo 注入当前受 `RUNTIME_COMPATIBILITY_VERIFIED=false` 保护，未作为本轮实测通过项。
