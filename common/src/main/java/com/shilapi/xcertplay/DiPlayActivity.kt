@@ -594,18 +594,15 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
         }
         val requestedPage = intent.getStringExtra("page")
         val bluetoothWake = intent.getStringExtra(PhoneBluetoothReceiver.EXTRA_AUTO_CONNECT) == PhoneBluetoothReceiver.launchToken
-        val launchSource = intent.getStringExtra(com.shilapi.xcertplay.analytics.ConnectionAnalytics.SOURCE_EXTRA)
-        val bootAutoConnect = isDefaultEntry(intent) && launchSource == "boot_auto" &&
+        val bootAutoConnect = isDefaultEntry(intent) &&
+            intent.getStringExtra(com.shilapi.xcertplay.analytics.ConnectionAnalytics.SOURCE_EXTRA) == "boot_auto" &&
             AirPlayPersistence.loadAutoStartOnBoot(this) && DiPlayPreferences.autoConnect(this) &&
             !CarPlayBackgroundSession.hasSession()
-        // A USB_DEVICE_ATTACHED trigger (usb_attached) is handled like boot's: launch and connect.
-        val usbAttachedLaunch = isDefaultEntry(intent) && launchSource == "usb_attached" &&
-            DiPlayPreferences.autoConnect(this) && !CarPlayBackgroundSession.hasSession()
         // A second generic launch has no navigation destination. Do not change the
         // current page (including connection settings) or schedule another attempt.
-        if (isDefaultEntry(intent) && !initialLaunch && !bluetoothWake && !bootAutoConnect && !usbAttachedLaunch) return
+        if (isDefaultEntry(intent) && !initialLaunch && !bluetoothWake && !bootAutoConnect) return
         setIntent(intent)
-        if (bootAutoConnect || usbAttachedLaunch) {
+        if (bootAutoConnect) {
             initialLaunch = true
             page = "home"
         }
@@ -1075,18 +1072,11 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
             !restoredAutomaticQuestion &&
             DiPlayPreferences.autoConnect(this) && requestedPage(intent) == null && page != "setup") {
             val sourceIntent = intent
-            val triggerSource = sourceIntent.getStringExtra(com.shilapi.xcertplay.analytics.ConnectionAnalytics.SOURCE_EXTRA)
-            val analyticsSource = when (triggerSource) {
-                "boot_auto" -> "boot_auto"
-                "usb_attached" -> "usb_attached"
-                else -> "app_auto"
-            }
-            // USB_DEVICE_ATTACHED (USB attach) means an iPhone is plugged in: connect over the cable.
-            val wireless = if (triggerSource == "usb_attached") false else DiPlayPreferences.autoConnectWireless(this)
+            val analyticsSource = if (sourceIntent.getStringExtra(com.shilapi.xcertplay.analytics.ConnectionAnalytics.SOURCE_EXTRA) == "boot_auto") "boot_auto" else "app_auto"
             handler.post {
                 if (!isFinishing && !isDestroyed && intent === sourceIntent &&
                     !CarPlayBackgroundSession.hasProjection()) {
-                    connectAutomatically(wireless, analyticsSource)
+                    connectAutomatically(DiPlayPreferences.autoConnectWireless(this), analyticsSource)
                 }
             }
         }
@@ -7574,7 +7564,7 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
     }
 
     private var automaticPhoneLookupRunning = false
-    /** 多条触发路径（boot、USB 插入、蓝牙、启动器…）在几秒内先后要求自动连接时只发一次。 */
+    /** 多条触发路径（boot、蓝牙、启动器…）在几秒内先后要求自动连接时只发一次。 */
     private var lastAutomaticConnectAtMs = 0L
 
     private fun connectAutomatically(wireless: Boolean, analyticsSource: String) {
