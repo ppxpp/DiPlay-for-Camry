@@ -20,6 +20,20 @@
 - 只有当前 CarPlay 会话有效时才处理；无会话或旧会话的事件不发送。
 - 如果 `WheelKeyService` 的摇杆/按键学习/自定义 Siri 或播放键重映射正在使用同一按键，优先保留 `WheelKeyService` 的原有行为。
 
+## 设置开关
+
+设置 → 凯美瑞 → 凯美瑞 A 导航设置 → **方向盘按键** 为每个通过 `key_manager` 监听的按键提供独立开关（默认全部开启）：
+
+| 开关 | key_manager 键码 | 键码常量 |
+|---|---|---|
+| 方向盘上一曲键 | `555` | `KEYCODE_EXTEND_WIRED_DOWN` |
+| 方向盘下一曲键 | `554` | `KEYCODE_EXTEND_WIRED_UP` |
+| 方向盘 Mode 键（映射为播放/暂停） | `567` | `KEYCODE_EXTEND_WIRED_MODE` |
+| 方向盘电话键 | `561` | `KEYCODE_EXTEND_WIRED_PHONE` |
+| 方向盘语音键 | `570` | `KEYCODE_EXTEND_WIRED_VR` |
+
+PhoneWindowManager 会把 HOME/BACK/MENU 以及 `284..999` 的键码转给 `key_manager`；方向盘用到的这五个键码都在 `284..999` 内，所以上表是实际经 `key_manager` 到达的方控键。`87/88/85/79/126/127/231` 等标准键码不在 key_manager 路径上，但同一功能的开关也会拦截这些路由别名，避免关闭后的按键从无障碍入口继续生效。关闭某个开关后，该键由 DiPlay 返回未消费，交还原车处理；修改立即生效，无需重新连接 CarPlay。
+
 ## 链路
 
 ```text
