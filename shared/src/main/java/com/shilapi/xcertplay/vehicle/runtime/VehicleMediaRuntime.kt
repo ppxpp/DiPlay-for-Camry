@@ -4,7 +4,6 @@ import android.content.Context
 import android.os.Looper
 import android.os.SystemClock
 import android.view.KeyEvent
-import com.shilapi.xcertplay.vehicle.adapters.pioneer.CeamInstrumentMediaSink
 import com.shilapi.xcertplay.vehicle.adapters.wecarflow.QQMusicPlaybackGuardClient
 import com.shilapi.xcertplay.vehicle.api.LocalPlaybackGuardClient
 import com.shilapi.xcertplay.vehicle.api.MediaCommand
@@ -31,10 +30,8 @@ class VehicleMediaRuntime private constructor(
     @Volatile private var ready = CountDownLatch(0)
     @Volatile private var protected = false
     @Volatile private var guard: LocalPlaybackGuardClient? = null
-    private var instrument = CeamInstrumentMediaSink(report)
     private data class Retained(val snapshot: NowPlayingSnapshot, val updatedAt: Long)
     @Volatile private var latest = Retained(NowPlayingSnapshot(), SystemClock.elapsedRealtime())
-    private var instrumentPublished: NowPlayingSnapshot? = null
     private var guardPublished: NowPlayingSnapshot? = null
     private var progressTask: ScheduledFuture<*>? = null
     private var companionPublishResult: Boolean? = null
@@ -63,9 +60,6 @@ class VehicleMediaRuntime private constructor(
         worker.execute {
             progressTask?.cancel(false)
             progressTask = null
-            instrument.close()
-            instrument = CeamInstrumentMediaSink(report)
-            instrumentPublished = null
             guardPublished = null
             companionPublishResult = null
             if (!active || generation.get() != revision || disposed) return@execute
@@ -135,7 +129,6 @@ class VehicleMediaRuntime private constructor(
     private fun refreshPublished(revision: Long) {
         worker.execute {
             if (generation.get() == revision && session != null && !disposed) {
-                instrumentPublished = null
                 guardPublished = null
                 publishLatest()
             }
@@ -160,11 +153,8 @@ class VehicleMediaRuntime private constructor(
         }
         if (retained.durationMillis > 0) elapsed = elapsed.coerceAtMost(retained.durationMillis)
         val snapshot = retained.copy(elapsedMillis = elapsed)
-        // CEAM carries text only. The companion independently needs play state and position,
-        // including a retained snapshot for widgets which connect after this publication.
-        if (snapshot != instrumentPublished && instrument.publish(snapshot)) {
-            instrumentPublished = snapshot
-        }
+        // The companion needs full state and position, including a retained snapshot for widgets
+        // which connect after this publication. CarPlay song text is written by ToyotaMeterSong.
         if (protected && snapshot != guardPublished) {
             val accepted = (guard as? QQMusicPlaybackGuardClient)?.publish(snapshot) == true
             if (companionPublishResult != accepted) {
@@ -209,7 +199,7 @@ class VehicleMediaRuntime private constructor(
         ready.countDown()
         VehiclePlaybackProtection.detach(this)
         protectionWorker.execute { guard?.close(); guard = null }
-        worker.execute { progressTask?.cancel(false); progressTask = null; instrument.close() }
+        worker.execute { progressTask?.cancel(false); progressTask = null }
     }
 
     companion object {

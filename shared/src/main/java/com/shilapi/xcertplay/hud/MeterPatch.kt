@@ -127,7 +127,7 @@ object MeterPatch {
         if (enabled(appContext)) scheduleApply("user_icon", 150)
     }
 
-    /** Called at the start of every IQT publish so an icon preference change or service restart heals. */
+    /** Called at the start of every song write so an icon preference change or service restart heals. */
     fun onMeterWritten() {
         val context = app ?: return
         if (!enabled(context)) return
@@ -390,7 +390,7 @@ object MeterPatch {
     }
 
     private fun refreshMeter(reason: String) {
-        runCatching { com.shilapi.xcertplay.vehicle.adapters.pioneer.CeamInstrumentMediaSink.resetFailedAndForceRepublish() }
+        runCatching { ToyotaMeterSong.forceRepublish() }
             .onSuccess { DiPlayHudDiag.emit("meterpatch refresh_meter reason=$reason ok=true") }
             .onFailure { DiPlayHudDiag.emit("meterpatch refresh_meter reason=$reason ok=false error=$it") }
     }
