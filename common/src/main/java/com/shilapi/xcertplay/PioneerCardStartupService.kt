@@ -63,12 +63,26 @@ class PioneerCardStartupService : Service() {
         private const val DESKTOP_REFRESH_DEBOUNCE_MILLIS = 1_500L
 
         private fun supported(context: Context): Boolean = Build.VERSION.SDK_INT <= 25 &&
-            PioneerUsbPolicy.matchesDevice()
+            PioneerUsbPolicy.matchesDevice() &&
+            com.shilapi.xcertplay.pioneer.PioneerCardSettings.anyEnabled(context)
 
         fun start(context: Context) {
             if (!supported(context)) return
             runCatching { context.startService(Intent(context, PioneerCardStartupService::class.java)) }
                 .onFailure { Log.e("DiPlay-PioneerCard", "Background startup failed", it) }
+        }
+
+        /** Apply a card-setting change immediately: start/stop the desktop owner and refresh the card. */
+        fun refresh(context: Context) {
+            val app = context.applicationContext
+            if (supported(app)) {
+                NavigationWidgetUpdater.attach(app)
+                start(app)
+            } else {
+                runCatching { app.stopService(Intent(app, PioneerCardStartupService::class.java)) }
+                    .onFailure { Log.e("DiPlay-PioneerCard", "Background stop failed", it) }
+            }
+            NavigationWidgetUpdater.refreshPioneerCard()
         }
     }
 }

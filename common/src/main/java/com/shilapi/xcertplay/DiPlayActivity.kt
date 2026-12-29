@@ -2493,6 +2493,27 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
             }
 
             card.addView(space(12))
+            card.addView(label(getString(R.string.settings_camry_card_title), 16, TEXT, true).apply {
+                setPadding(0, 0, 0, dp(4))
+            })
+            card.addView(label(getString(R.string.settings_camry_card_description), 14, MUTED).apply {
+                setPadding(0, 0, 0, dp(8))
+            })
+            searchIndexSink?.add(getString(R.string.settings_camry_card_title))
+            toggle(card, getString(R.string.settings_camry_card_expression),
+                getString(R.string.settings_camry_card_expression_description),
+                com.shilapi.xcertplay.pioneer.PioneerCardSettings.showExpression(this)) { enabled ->
+                com.shilapi.xcertplay.pioneer.PioneerCardSettings.setShowExpression(this, enabled)
+                com.shilapi.xcertplay.PioneerCardStartupService.refresh(this)
+            }
+            toggle(card, getString(R.string.settings_camry_card_carplay_status),
+                getString(R.string.settings_camry_card_carplay_status_description),
+                com.shilapi.xcertplay.pioneer.PioneerCardSettings.showCarPlayStatus(this)) { enabled ->
+                com.shilapi.xcertplay.pioneer.PioneerCardSettings.setShowCarPlayStatus(this, enabled)
+                com.shilapi.xcertplay.PioneerCardStartupService.refresh(this)
+            }
+
+            card.addView(space(12))
             card.addView(label(getString(R.string.settings_camry_steering_wheel_keys_title), 16, TEXT, true).apply {
                 setPadding(0, 0, 0, dp(4))
             })
