@@ -68,45 +68,56 @@ internal object NavigationWidgetUpdater {
         val glance = CarPlayGlance.snapshot()
         val pioneerCard = com.shilapi.xcertplay.pioneer.PioneerUsbPolicy.matchesDevice()
         if (pioneerCard) {
+            val showExpression = com.shilapi.xcertplay.pioneer.PioneerCardSettings.showExpression(app)
+            val showCarPlayStatus = com.shilapi.xcertplay.pioneer.PioneerCardSettings.showCarPlayStatus(app)
             val inPioneerStartupWindow = lastRender <= pioneerStartupUntil
             val resendInterval = when {
                 lastRender <= pioneerStartupFastUntil -> PIONEER_STARTUP_FAST_RESEND_INTERVAL_MILLIS
                 inPioneerStartupWindow -> PIONEER_STARTUP_RESEND_INTERVAL_MILLIS
                 else -> PIONEER_RESEND_INTERVAL_MILLIS
             }
-            runCatching {
-                val lastFace = lastPioneerFaceSentAt
-                if (lastFace == null || lastRender - lastFace >= resendInterval) {
-                    val face = pioneerFace ?: pioneerFaces.random().also { pioneerFace = it }
-                    if (lastFace == null || inPioneerStartupWindow) sendPioneerScore(app, "0", face.blessing)
-                    sendPioneerScore(app, face.expression, "")
-                    lastPioneerFaceSentAt = lastRender
+            if (!showExpression) {
+                lastPioneerFaceSentAt = null
+                pioneerFace = null
+            } else {
+                runCatching {
+                    val lastFace = lastPioneerFaceSentAt
+                    if (lastFace == null || lastRender - lastFace >= resendInterval) {
+                        val face = pioneerFace ?: pioneerFaces.random().also { pioneerFace = it }
+                        if (lastFace == null || inPioneerStartupWindow) sendPioneerScore(app, "0", face.blessing)
+                        sendPioneerScore(app, face.expression, "")
+                        lastPioneerFaceSentAt = lastRender
+                    }
                 }
             }
-            runCatching {
-                val meters = glance.remainingMeters?.takeIf { it >= 0 }
-                val detail = when {
-                    !glance.connected -> "目的地：暂无导航"
-                    meters != null -> "距目的地 " + distance(app, meters)
-                    glance.maneuverType == null -> "目的地：暂无导航"
-                    else -> "剩余距离待更新"
-                }
-                val messages = org.json.JSONArray()
-                for (text in listOf(if (glance.connected) "CarPlay 已连接" else "CarPlay 未连接", detail)) {
-                    messages.put(org.json.JSONObject().put("tag", "com.shilapi.xcertplay.DiPlayActivity")
-                        .put("data", org.json.JSONObject().put("icon", "00").put("text", text)))
-                }
-                val message = messages.toString()
-                if (message != lastPioneerMessage ||
-                    lastRender - lastPioneerSentAt >= resendInterval) {
-                    app.sendBroadcast(Intent("com.gtmc.app.fengyunyx.widget.send.message")
-                        .setComponent(ComponentName("jp.pioneer.ceam.thirdpartyservice", "com.gtmc.app.fengyunyx.widget.WidgetReceiver"))
-                        .putExtra("message", message))
-                    lastPioneerMessage = message
-                    lastPioneerSentAt = lastRender
+            if (!showCarPlayStatus) {
+                lastPioneerMessage = null
+            } else {
+                runCatching {
+                    val meters = glance.remainingMeters?.takeIf { it >= 0 }
+                    val detail = when {
+                        !glance.connected -> "目的地：暂无导航"
+                        meters != null -> "距目的地 " + distance(app, meters)
+                        glance.maneuverType == null -> "目的地：暂无导航"
+                        else -> "剩余距离待更新"
+                    }
+                    val messages = org.json.JSONArray()
+                    for (text in listOf(if (glance.connected) "CarPlay 已连接" else "CarPlay 未连接", detail)) {
+                        messages.put(org.json.JSONObject().put("tag", "com.shilapi.xcertplay.DiPlayActivity")
+                            .put("data", org.json.JSONObject().put("icon", "00").put("text", text)))
+                    }
+                    val message = messages.toString()
+                    if (message != lastPioneerMessage ||
+                        lastRender - lastPioneerSentAt >= resendInterval) {
+                        app.sendBroadcast(Intent("com.gtmc.app.fengyunyx.widget.send.message")
+                            .setComponent(ComponentName("jp.pioneer.ceam.thirdpartyservice", "com.gtmc.app.fengyunyx.widget.WidgetReceiver"))
+                            .putExtra("message", message))
+                        lastPioneerMessage = message
+                        lastPioneerSentAt = lastRender
+                    }
                 }
             }
-            if (inPioneerStartupWindow) schedule()
+            if (inPioneerStartupWindow && (showExpression || showCarPlayStatus)) schedule()
         }
         val manager = AppWidgetManager.getInstance(app)
         val ids = runCatching { manager.getAppWidgetIds(ComponentName(app, NavigationWidget::class.java)) }.getOrNull()

@@ -197,6 +197,9 @@ adb logcat -v threadtime \
 | I10 ⚠️ | 反复返回桌面 / 锁屏 / 切换应用 / 导航刷新 | 卡片刷新不刷屏、不卡顿；观察 `NavigationWidgetUpdater` 启动窗口后的刷新频率（由 `CarPlayGlance` 变化触发） |
 | I11 | 断线重连退避与上限 | 重连延迟 2s×2^n（上限 30s）；通用重连最多 12 次，耗尽后停止并显示 Retry；日志 `retrying in <ms>` / `generic reconnect budget exhausted` |
 | I12 | 后台会话被前台 Activity 接管 | 最多 60 次 × 500ms（30s）重试 adopt；成功继续，超时日志 `adopt background session gave up after 60 retries` |
+| I13 | 仅关闭「显示表情和祝福语」，保留「显示 CarPlay 状态」 | 丰云悦享卡片不再更新表情/祝福语；CarPlay 状态、目的地和距离仍正常；重新开启后恢复 |
+| I14 | 仅关闭「显示 CarPlay 状态」，保留「显示表情和祝福语」 | 丰云悦享卡片不再更新 CarPlay 状态/目的地/距离；表情/祝福语仍正常；重新开启后恢复 |
+| I15 | 两项都关闭 | `PioneerCardStartupService` 不启动/停止；不再有 `send.score`/`send.message` 广播；重新开启任一项后服务恢复并刷新卡片 |
 
 ## J. 音频缓冲 / 播放（本次新增）
 
