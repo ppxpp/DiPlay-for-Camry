@@ -32,13 +32,17 @@ internal object DiPlayVehicleIntegration {
         if (binding?.controller === next) return
         binding?.close()
         binding = null
+        val app = context.applicationContext
         val recovery = com.shilapi.xcertplay.PioneerMediaSourceRecovery.create(context, next)
         val pioneer = com.shilapi.xcertplay.pioneer.PioneerUsbPolicy.matchesDevice()
         val report: (String) -> Unit = { message ->
             Log.e("DiPlay-Vehicle", message)
             com.shilapi.xcertplay.pioneer.PioneerDebugRuntime.log(context, message)
         }
-        if (pioneer) PioneerWheelKeys.bind(next) { message ->
+        if (pioneer) PioneerWheelKeys.bind(
+            next,
+            keyEnabled = { keyCode -> com.shilapi.xcertplay.pioneer.PioneerSteeringWheelSettings.enabled(app, keyCode) },
+        ) { message ->
             com.shilapi.xcertplay.pioneer.PioneerDebugRuntime.log(context, message)
         }
         val extension = try {

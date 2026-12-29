@@ -26,8 +26,10 @@ class PioneerSteeringKeyRouter(private val send: (VehicleWheelAction) -> Boolean
         dispatched.clear()
     }
 
-    @Synchronized fun onKey(event: KeyEvent, isCurrent: () -> Boolean = { true }): Boolean {
+    @Synchronized fun onKey(event: KeyEvent, isCurrent: () -> Boolean = { true },
+                            keyEnabled: (Int) -> Boolean = { true }): Boolean {
         if (!enabled || !isCurrent()) return false
+        if (!keyEnabled(event.keyCode)) return false
         if (event.keyCode == PHONE_KEY) return onPhoneKey(event)
         val action = actionForKey(event.keyCode) ?: return false
         return when (event.action) {

@@ -2491,6 +2491,38 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
                 com.shilapi.xcertplay.pioneer.PioneerMediaControlSettings.acceptsPlayback(this)) { enabled ->
                 com.shilapi.xcertplay.pioneer.PioneerMediaControlSettings.setAcceptsPlayback(this, enabled)
             }
+
+            card.addView(space(12))
+            card.addView(label(getString(R.string.settings_camry_steering_wheel_keys_title), 16, TEXT, true).apply {
+                setPadding(0, 0, 0, dp(4))
+            })
+            card.addView(label(getString(R.string.settings_camry_steering_wheel_keys_description), 14, MUTED).apply {
+                setPadding(0, 0, 0, dp(8))
+            })
+            searchIndexSink?.add(getString(R.string.settings_camry_steering_wheel_keys_title))
+            val steeringWheelSettings = com.shilapi.xcertplay.pioneer.PioneerSteeringWheelSettings
+            for ((key, title, description) in listOf(
+                Triple(com.shilapi.xcertplay.pioneer.PioneerSteeringWheelSettings.Key.PREVIOUS,
+                    R.string.settings_camry_steering_wheel_key_previous,
+                    R.string.settings_camry_steering_wheel_key_previous_description),
+                Triple(com.shilapi.xcertplay.pioneer.PioneerSteeringWheelSettings.Key.NEXT,
+                    R.string.settings_camry_steering_wheel_key_next,
+                    R.string.settings_camry_steering_wheel_key_next_description),
+                Triple(com.shilapi.xcertplay.pioneer.PioneerSteeringWheelSettings.Key.PLAY_PAUSE,
+                    R.string.settings_camry_steering_wheel_key_play_pause,
+                    R.string.settings_camry_steering_wheel_key_play_pause_description),
+                Triple(com.shilapi.xcertplay.pioneer.PioneerSteeringWheelSettings.Key.PHONE,
+                    R.string.settings_camry_steering_wheel_key_phone,
+                    R.string.settings_camry_steering_wheel_key_phone_description),
+                Triple(com.shilapi.xcertplay.pioneer.PioneerSteeringWheelSettings.Key.SIRI,
+                    R.string.settings_camry_steering_wheel_key_siri,
+                    R.string.settings_camry_steering_wheel_key_siri_description),
+            )) {
+                toggle(card, getString(title), getString(description),
+                    steeringWheelSettings.enabled(this, key)) { enabled ->
+                    steeringWheelSettings.setEnabled(this, key, enabled)
+                }
+            }
         }
         filteredSection(content, SettingsSection.CAMRY_HUD,
             getString(R.string.settings_camry_hud_title), R.drawable.ic_dp_navigation) { card ->

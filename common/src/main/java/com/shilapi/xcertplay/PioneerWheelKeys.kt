@@ -19,13 +19,16 @@ internal object PioneerWheelKeys {
     private var report: (String) -> Unit = {}
     private var session: Any? = null
     private var dispatchSession: Any? = null
+    private var keyEnabled: (Int) -> Boolean = { true }
     private val actions = AtomicLong()
     private val router = PioneerSteeringKeyRouter { action -> execute(action) }
 
     /** Test seam for the beep side effect. */
     internal var beep: (Int) -> Unit = { PioneerBeepClient.play(it) }
 
-    fun bind(next: CarPlayController, report: (String) -> Unit = {}) = synchronized(lock) {
+    fun bind(next: CarPlayController, keyEnabled: (Int) -> Boolean = { true },
+             report: (String) -> Unit = {}) = synchronized(lock) {
+        this.keyEnabled = keyEnabled
         this.report = report
         if (controller === next) return
         controller = next
@@ -73,7 +76,9 @@ internal object PioneerWheelKeys {
     private fun dispatch(event: KeyEvent, current: CarPlayController, token: Any): Boolean {
         dispatchSession = token
         return try {
-            router.onKey(event) { session === token && current.activeSessionIdentity() === token }
+            router.onKey(event,
+                { session === token && current.activeSessionIdentity() === token },
+                keyEnabled)
         } finally {
             dispatchSession = null
         }
@@ -105,6 +110,7 @@ internal object PioneerWheelKeys {
     /** Test-only reset of the process-wide state. */
     internal fun reset() = synchronized(lock) {
         controller = null
+        keyEnabled = { true }
         report = {}
         session = null
         router.setEnabled(false)

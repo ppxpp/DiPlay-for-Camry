@@ -94,4 +94,24 @@ class PioneerWheelKeysTest {
         assertFalse(PioneerWheelKeys.onKeyManagerEvent(token, key(554)))
         assertFalse(PioneerWheelKeys.onAccessibilityEvent(key(85)))
     }
+
+    @Test fun perKeySwitchGatesOnlyTheDisabledKeyLive() {
+        val disabled = mutableSetOf(554, 87)
+        PioneerWheelKeys.bind(controller, { code -> code !in disabled })
+        assertFalse(PioneerWheelKeys.onKeyManagerEvent(token, key(554, down = 200)))
+        assertFalse(PioneerWheelKeys.onAccessibilityEvent(key(87, down = 210)))
+        assertTrue(PioneerWheelKeys.onKeyManagerEvent(token, key(555, down = 220)))
+        assertTrue(PioneerWheelKeys.onKeyManagerEvent(token, key(570, down = 230)))
+        verify(controller).sendMediaButton(CarPlayMediaButton.PREVIOUS, "vehicle_key_manager", token)
+        verify(controller).requestSiri(token)
+        verify(controller, never()).sendMediaButton(CarPlayMediaButton.NEXT, "vehicle_key_manager", token)
+
+        disabled.clear()
+        assertTrue(PioneerWheelKeys.onKeyManagerEvent(token, key(554, down = 300)))
+        verify(controller).sendMediaButton(CarPlayMediaButton.NEXT, "vehicle_key_manager", token)
+
+        disabled += 570
+        assertFalse(PioneerWheelKeys.onKeyManagerEvent(token, key(570, down = 310)))
+        assertTrue(PioneerWheelKeys.onKeyManagerEvent(token, key(561, down = 320, eventTime = 320)))
+    }
 }

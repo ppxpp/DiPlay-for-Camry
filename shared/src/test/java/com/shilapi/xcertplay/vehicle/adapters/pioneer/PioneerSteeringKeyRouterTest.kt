@@ -123,6 +123,17 @@ class PioneerSteeringKeyRouterTest {
         ), sent)
     }
 
+    @Test fun disabledKeyIsNotConsumedAndOtherKeysStillWork() {
+        val sent = mutableListOf<VehicleWheelAction>()
+        val router = PioneerSteeringKeyRouter { sent.add(it); true }
+        val enabled: (Int) -> Boolean = { code -> code != 554 && code != 87 }
+        router.setEnabled(true)
+        assertFalse(router.onKey(key(554, down = 100), keyEnabled = enabled))
+        assertFalse(router.onKey(key(87, down = 110), keyEnabled = enabled))
+        assertTrue(router.onKey(key(555, down = 120), keyEnabled = enabled))
+        assertEquals(listOf<VehicleWheelAction>(VehicleWheelAction.Media(CarPlayMediaButton.PREVIOUS)), sent)
+    }
+
     @Test fun samePhysicalPressFromBothEntriesActsOnce() {
         val sent = mutableListOf<VehicleWheelAction>()
         val router = PioneerSteeringKeyRouter { sent.add(it); true }
