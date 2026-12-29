@@ -8,30 +8,28 @@ import android.os.IBinder
 import android.os.Looper
 import android.os.Parcel
 import android.os.Process
-import android.os.SystemClock
 import android.util.Log
 import com.shilapi.xcertplay.media.CarPlayNowPlaying
 import com.shilapi.xcertplay.vehicle.adapters.pioneer.CeamInstrumentMediaSink
+import com.shilapi.xcertplay.vehicle.api.NowPlayingSnapshot
 import java.nio.charset.StandardCharsets
 
 /**
- * Writes CarPlay Now Playing metadata into the head unit's native IMeter song channel.
+ * Single CarPlay song controller for the head unit's meter/HUD song channel.
  *
- * The wire protocol and timing mirror the verified Camry 0152 path: a five-second window while
- * CarPlay is visible, optional persistent refresh, and one-shot retries after a window has closed.
- * Failure is isolated to this optional channel; it never blocks CarPlay or the normal IQT writer.
+ * "CarPlay song info" is the master switch. When it is on, "always show song info" selects the
+ * output: off uses the 0.6.x CEAM text sink (one write per change, no auto-clear); on uses the
+ * verified Camry 0152 IMeter path with persistent refresh. Turning song info off also turns the
+ * selector off and clears both channels. Failure never blocks CarPlay.
  */
 object ToyotaMeterSong {
     private const val PREFS = "toyota_hud"
     private const val KEY_ENABLED = "music_enabled"
     private const val KEY_PERSIST = "music_persist"
     private const val TAG = "DiPlay-MeterSong"
-    private const val WINDOW_MS = 5_000L
     private const val PERSIST_TICK_MS = 2_500L
-    private const val KEY_PENDING_MS = 15_000L
     private const val FAST_RETRY_DELAY_MS = 250L
     private const val FAST_RETRY_LIMIT = 5
-    private const val PERSIST_DEDUP_MS = 15_000L
     private const val CARPLAY_SOURCE_ID = 300
 
     @Volatile private var appContext: Context? = null
@@ -41,35 +39,27 @@ object ToyotaMeterSong {
         runCatching { Handler(Looper.getMainLooper()) }.getOrNull()
     }
 
-    private val clearTask = Runnable { clearNow() }
     private val fastRetryTask = Runnable { retryDirect() }
-    private val keyShowTask = Runnable { showNow() }
     private val persistTask = Runnable { persistTick() }
+    private val legacySink = CeamInstrumentMediaSink { message -> MeterSongDiag.emit(message) }
 
-    private var closedGuard = false
+    private enum class Mode { NONE, LEGACY_CEAM, TOYOTA_METER }
+    private var activeMode = Mode.NONE
+
     private var displayReady = false
     private var fastRetryAttempts = 0
-    private var keyArtist: String? = null
-    private var keyPendingUntilMs = 0L
-    private var keyTitle: String? = null
     private var lastActivatedState = 0
     private var lastAlbum: String? = null
     private var lastArtist: String? = null
     private var lastDurationMs = 0L
     private var lastElapsedMs = 0L
     private var lastPlayingState = 0
-    private var lastSendAt = 0L
     private var lastSentAlbum: String? = null
     private var lastSentArtist: String? = null
     private var lastSentTitle: String? = null
     private var lastTitle: String? = null
     private var npDurationMs = -1L
     private var npElapsedMs = -1L
-    private var prevAlbum: String? = null
-    private var prevArtist: String? = null
-    private var prevDurationMs = 0L
-    private var showUntilMs = 0L
-    private var suppressed = false
     private var tickRunning = false
     private var warned = false
 
@@ -77,18 +67,16 @@ object ToyotaMeterSong {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_ENABLED, true)
 
     fun persistOn(context: Context): Boolean =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_PERSIST, false)
+        enabled(context) &&
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_PERSIST, false)
 
     @Synchronized
     fun init(context: Context) {
         if (appContext == null) {
             appContext = context.applicationContext ?: context
             if (lastTitle == null) {
-                suppressed = true
                 lastPlayingState = 0
                 lastActivatedState = -1
-                showUntilMs = 0
-                keyPendingUntilMs = 0
                 lastDurationMs = 0
                 lastElapsedMs = -1
             }
@@ -99,90 +87,91 @@ object ToyotaMeterSong {
     @Synchronized
     fun setEnabled(context: Context, enabled: Boolean) {
         init(context)
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .edit().putBoolean(KEY_ENABLED, enabled).apply()
-        if (!enabled) {
-            stopPersistTick()
-            clearForce()
-        } else if (persistOn(context)) {
-            closedGuard = false
-            suppressed = false
-            showUntilMs = 0
-            keyPendingUntilMs = 0
-            handler?.removeCallbacks(clearTask)
+        val edit = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putBoolean(KEY_ENABLED, enabled)
+        if (!enabled) edit.putBoolean(KEY_PERSIST, false)
+        edit.apply()
+        if (!enabled) clearForce()
+        applyMode(context)
+        if (enabled && activeMode == Mode.TOYOTA_METER && displayReady && !lastTitle.isNullOrEmpty()) {
             pushDirect()
             startPersistTick()
-        } else {
-            openWindow("setEnabled")
         }
     }
 
     @Synchronized
     fun setPersist(context: Context, persist: Boolean) {
         init(context)
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .edit().putBoolean(KEY_PERSIST, persist).apply()
-        if (!persist) {
-            stopPersistTick()
-            val sent = lastSentTitle
-            if (sent.isNullOrEmpty()) {
-                showUntilMs = 0
-                keyPendingUntilMs = 0
-                closedGuard = true
-                suppressed = false
-                return
-            }
-            showUntilMs = SystemClock.uptimeMillis() + WINDOW_MS
-            closedGuard = true
-            suppressed = false
-            scheduleClear()
-            return
-        }
-        if (enabled(context)) {
-            closedGuard = false
-            suppressed = false
-            showUntilMs = 0
-            keyPendingUntilMs = 0
-            handler?.removeCallbacks(clearTask)
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val edit = prefs.edit().putBoolean(KEY_PERSIST, persist)
+        if (persist) edit.putBoolean(KEY_ENABLED, true)
+        edit.apply()
+        applyMode(context)
+        if (activeMode == Mode.TOYOTA_METER && displayReady && !lastTitle.isNullOrEmpty()) {
             pushDirect()
             startPersistTick()
         }
+    }
+
+    @Synchronized
+    fun togglePersist() {
+        val context = app() ?: return
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val next = !prefs.getBoolean(KEY_PERSIST, false)
+        setPersist(context, next)
+        MeterSongDiag.emitBool("persist toggled=", next)
     }
 
     @Synchronized
     fun onCarPlayShown() {
         if (displayReady) return
         displayReady = true
-        closedGuard = false
         val context = app() ?: return
         if (!enabled(context)) return
+        applyMode(context)
         if (lastTitle.isNullOrEmpty()) return
-        if (persistOn(context)) {
-            suppressed = false
-            showUntilMs = 0
-            keyPendingUntilMs = 0
-            pushDirect()
-            startPersistTick()
-            MeterSongDiag.emit("carplay shown: persist")
-            return
+        when (activeMode) {
+            Mode.LEGACY_CEAM -> legacySink.publish(legacySnapshot())
+            Mode.TOYOTA_METER -> {
+                pushDirect()
+                startPersistTick()
+                MeterSongDiag.emit("carplay shown: persist")
+            }
+            Mode.NONE -> Unit
         }
-        showUntilMs = SystemClock.uptimeMillis() + WINDOW_MS
-        suppressed = false
-        keyPendingUntilMs = 0
-        pushDirect()
-        scheduleClear()
-        MeterSongDiag.emit("carplay shown: window")
     }
 
     @Synchronized
     fun onCarPlayHidden() {
         displayReady = false
-        closedGuard = false
-        MeterSongDiag.emit("carplay hidden: gate armed")
+        MeterSongDiag.emit("carplay hidden")
     }
 
     @Synchronized
     fun onNowPlaying(nowPlaying: CarPlayNowPlaying?) {
+        val context = app() ?: return
+        val previousMode = activeMode
+        applyMode(context)
+        when (activeMode) {
+            Mode.NONE -> {
+                if (nowPlaying == null) resetSession() else rememberNowPlaying(nowPlaying)
+                legacySink.publish(NowPlayingSnapshot())
+            }
+            Mode.LEGACY_CEAM -> {
+                if (nowPlaying == null) {
+                    resetSession()
+                    legacySink.publish(NowPlayingSnapshot())
+                    return
+                }
+                rememberNowPlaying(nowPlaying)
+                if (lastTitle.isNullOrEmpty()) legacySink.publish(NowPlayingSnapshot())
+                else legacySink.publish(legacySnapshot())
+            }
+            Mode.TOYOTA_METER -> onToyotaNowPlaying(nowPlaying, force = previousMode != Mode.TOYOTA_METER)
+        }
+    }
+
+    private fun onToyotaNowPlaying(nowPlaying: CarPlayNowPlaying?, force: Boolean) {
         if (nowPlaying != null) {
             val title = nowPlaying.title.orEmpty()
             val artist = nowPlaying.artist.orEmpty()
@@ -191,172 +180,97 @@ object ToyotaMeterSong {
             if (title.isNotEmpty()) {
                 npDurationMs = nowPlaying.durationMillis ?: -1L
                 npElapsedMs = nowPlaying.elapsedMillis ?: -1L
-                var newTrack = computeNewTrack(title, artist)
-                if (newTrack) keyPendingUntilMs = 0
-                prevDurationMs = lastDurationMs
-                prevArtist = lastArtist
-                prevAlbum = lastAlbum
+                val newTrack = computeNewTrack(title, artist)
                 if (title != lastTitle) MeterSongDiag.emit("np title=", title)
                 lastTitle = title
                 lastArtist = artist
                 lastAlbum = album
                 if (npDurationMs > 0) lastDurationMs = npDurationMs else if (newTrack) lastDurationMs = 0
                 if (npElapsedMs >= 0) lastElapsedMs = npElapsedMs else if (!newTrack) lastElapsedMs = -1
-
-                if (displayReady) {
-                    val context = app() ?: return
-                    if (!enabled(context)) {
-                        MeterSongDiag.emit("gated: music_enabled=false")
-                        return
-                    }
-                    if (persistOn(context)) {
-                        closedGuard = false
-                        suppressed = false
-                        showUntilMs = 0
-                        keyPendingUntilMs = 0
-                        MeterSongDiag.emit("onNowPlaying sending persist")
-                        sendLast()
-                        startPersistTick()
-                        return
-                    }
-                    if (closedGuard) {
-                        if (strongNewTrack(artist, album)) {
-                            closedGuard = false
-                            suppressed = false
-                            newTrack = true
-                        } else {
-                            lastDurationMs = prevDurationMs
-                            lastArtist = prevArtist
-                            lastAlbum = prevAlbum
-                            suppressed = true
-                            MeterSongDiag.emit("gated: closed guard")
-                            return
-                        }
-                    }
-                    if (newTrack) {
-                        showUntilMs = SystemClock.uptimeMillis() + WINDOW_MS
-                        suppressed = false
-                        MeterSongDiag.emit("window open reason=new track")
-                        sendLast()
-                        return
-                    }
-                    if (!suppressed) {
-                        if (showUntilMs <= SystemClock.uptimeMillis()) {
-                            showUntilMs = 0
-                            suppressed = true
-                            return
-                        }
-                        MeterSongDiag.emit("window refresh title")
-                        sendLast()
-                    }
+                if (!displayReady) {
+                    MeterSongDiag.emit("gated: waiting carplay display")
                     return
                 }
-                MeterSongDiag.emit("gated: waiting carplay display")
+                MeterSongDiag.emit("onNowPlaying sending persist")
+                sendLast(force = newTrack || force)
+                startPersistTick()
                 return
             }
         }
         resetSession()
     }
 
+    /** Redraw the retained song after the meter patch or source icon changes. */
     @Synchronized
-    fun keyShow() {
+    fun forceRepublish() {
         val context = app() ?: return
-        if (!enabled(context)) return
-        val title = lastTitle
-        if (title.isNullOrEmpty()) return
-        suppressed = false
-        closedGuard = false
-        keyTitle = lastTitle
-        keyArtist = lastArtist
-        MeterSongDiag.emit("keyShow armed")
-        if (persistOn(context)) {
-            showUntilMs = 0
-            keyPendingUntilMs = 0
-            pushDirect()
-            startPersistTick()
-            return
+        applyMode(context)
+        if (lastTitle.isNullOrEmpty()) return
+        when (activeMode) {
+            Mode.LEGACY_CEAM -> {
+                legacySink.forcePublish(legacySnapshot())
+                MeterSongDiag.emit("force republish legacy")
+            }
+            Mode.TOYOTA_METER -> {
+                handler?.removeCallbacks(fastRetryTask)
+                fastRetryAttempts = 0
+                pushDirect()
+                startPersistTick()
+                MeterSongDiag.emit("force republish persist")
+            }
+            Mode.NONE -> Unit
         }
-        val now = SystemClock.uptimeMillis()
-        keyPendingUntilMs = now + KEY_PENDING_MS
-        showUntilMs = now + WINDOW_MS
-        pushDirect()
-        scheduleClear()
     }
 
-    @Synchronized
-    fun togglePersist() {
-        val context = app() ?: return
-        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val next = !prefs.getBoolean(KEY_PERSIST, false)
-        prefs.edit().putBoolean(KEY_PERSIST, next).apply()
-        if (next) prefs.edit().putBoolean(KEY_ENABLED, true).apply()
+    private fun desiredMode(context: Context): Mode = when {
+        !enabled(context) -> Mode.NONE
+        persistOn(context) -> Mode.TOYOTA_METER
+        else -> Mode.LEGACY_CEAM
+    }
+
+    private fun applyMode(context: Context) {
+        val target = desiredMode(context)
+        if (target == activeMode) return
+        val previous = activeMode
+        activeMode = target
+        MeterSongDiag.emit("mode $previous->$target")
+        when (previous) {
+            Mode.TOYOTA_METER -> {
+                stopPersistTick()
+                clearRawDisplay()
+            }
+            Mode.LEGACY_CEAM -> legacySink.publish(NowPlayingSnapshot())
+            Mode.NONE -> Unit
+        }
+        if (target == Mode.LEGACY_CEAM && !lastTitle.isNullOrEmpty()) {
+            legacySink.publish(legacySnapshot())
+        }
+    }
+
+    private fun clearRawDisplay() {
         handler?.removeCallbacks(fastRetryTask)
         fastRetryAttempts = 0
-        MeterSongDiag.emit("persist_cancel_retry")
-        if (!next) {
-            stopPersistTick()
-            if (!lastSentTitle.isNullOrEmpty()) {
-                showUntilMs = SystemClock.uptimeMillis() + WINDOW_MS
-                closedGuard = true
-                suppressed = false
-                scheduleClear()
-            } else {
-                showUntilMs = 0
-                keyPendingUntilMs = 0
-                closedGuard = true
-                suppressed = false
-            }
-        } else {
-            closedGuard = false
-            suppressed = false
-            showUntilMs = 0
-            keyPendingUntilMs = 0
-            handler?.removeCallbacks(clearTask)
-            pushDirect()
-            startPersistTick()
+        if (!lastSentTitle.isNullOrEmpty()) {
+            lastSentTitle = null
+            lastSentArtist = null
+            lastSentAlbum = null
+            sendRaw("", "", "")
         }
-        MeterSongDiag.emitBool("persist toggled=", next)
     }
 
-    @Synchronized
-    fun clearNow() {
-        val context = app() ?: return
-        if (persistOn(context)) return
-        handler?.removeCallbacks(clearTask)
-        handler?.removeCallbacks(keyShowTask)
-        showUntilMs = 0
-        suppressed = true
-        closedGuard = true
-        MeterSongDiag.emit("clear card (5s window)")
-        lastSentTitle = null
-        lastSentArtist = null
-        lastSentAlbum = null
-        sendRaw("", "", "")
-        CeamInstrumentMediaSink.forceRepublish()
-    }
+    private fun legacySnapshot(): NowPlayingSnapshot = NowPlayingSnapshot(
+        title = lastTitle.orEmpty(),
+        artist = lastArtist.orEmpty(),
+        album = lastAlbum.orEmpty(),
+    )
 
-    @Synchronized
-    fun showNow() {
-        val context = app() ?: return
-        if (!enabled(context)) return
-        val title = lastTitle
-        if (title.isNullOrEmpty()) return
-        val remembered = keyTitle
-        if (remembered == null || remembered != title) pushDirect()
-    }
-
-    @Synchronized
-    private fun clearForce() {
-        handler?.removeCallbacks(clearTask)
-        handler?.removeCallbacks(keyShowTask)
-        stopPersistTick()
-        suppressed = true
-        showUntilMs = 0
-        keyPendingUntilMs = 0
-        lastSentTitle = null
-        lastSentArtist = null
-        lastSentAlbum = null
-        sendRaw("", "", "")
+    private fun rememberNowPlaying(nowPlaying: CarPlayNowPlaying) {
+        val title = nowPlaying.title.orEmpty()
+        lastTitle = title.ifEmpty { null }
+        lastArtist = nowPlaying.artist.orEmpty().ifEmpty { null }
+        lastAlbum = nowPlaying.album.orEmpty().ifEmpty { null }
+        if (nowPlaying.durationMillis != null) lastDurationMs = nowPlaying.durationMillis
+        if (nowPlaying.elapsedMillis != null) lastElapsedMs = nowPlaying.elapsedMillis
     }
 
     private fun computeNewTrack(title: String, artist: String): Boolean {
@@ -367,29 +281,20 @@ object ToyotaMeterSong {
             if (isElapsedJumpNewTrack(lastElapsedMs, npElapsedMs)) return true
         }
         val previousArtist = lastArtist
-        if (!previousArtist.isNullOrEmpty() && artist.isNotEmpty() && artist == previousArtist) {
-            return keyPendingUntilMs != 0L && SystemClock.uptimeMillis() <= keyPendingUntilMs && title != lastTitle
-        }
+        if (!previousArtist.isNullOrEmpty() && artist.isNotEmpty() && artist == previousArtist) return false
         return true
     }
 
     internal fun isElapsedJumpNewTrack(previousElapsedMs: Long, newElapsedMs: Long): Boolean =
         previousElapsedMs >= 2_000L && newElapsedMs >= 0 && previousElapsedMs - newElapsedMs > 1_500L
 
-    private fun strongNewTrack(artist: String, album: String): Boolean {
-        if (prevDurationMs > 0 && npDurationMs > 0 && npDurationMs != prevDurationMs) return true
-        if (!prevArtist.isNullOrEmpty() && artist.isNotEmpty() && artist != prevArtist) return true
-        if (!prevAlbum.isNullOrEmpty() && album.isNotEmpty() && album != prevAlbum) return true
-        return false
-    }
-
-    private fun sendLast() {
+    private fun sendLast(force: Boolean = false) {
         val title = lastTitle
         if (title.isNullOrEmpty()) return
         val artist = lastArtist.orEmpty()
         val album = lastAlbum.orEmpty()
         MeterSongDiag.emit("song event len=${title.length} title=[$title] artist=[$artist]")
-        sendRaw(title, artist, album)
+        sendRaw(title, artist, album, force)
     }
 
     private fun sendDirect() {
@@ -399,7 +304,7 @@ object ToyotaMeterSong {
         lastSentArtist = null
         lastSentAlbum = null
         sendRaw(title, lastArtist.orEmpty(), lastAlbum.orEmpty())
-        if (lastSentTitle.isNullOrEmpty() && closedGuard && fastRetryAttempts < FAST_RETRY_LIMIT) {
+        if (lastSentTitle.isNullOrEmpty() && fastRetryAttempts < FAST_RETRY_LIMIT) {
             fastRetryAttempts++
             handler?.postDelayed(fastRetryTask, FAST_RETRY_DELAY_MS)
         }
@@ -413,55 +318,8 @@ object ToyotaMeterSong {
     @Synchronized
     private fun retryDirect() {
         val context = app() ?: return
-        if (enabled(context)) sendDirect()
-    }
-
-    private fun openWindow(reason: String) {
-        showUntilMs = SystemClock.uptimeMillis() + WINDOW_MS
-        closedGuard = false
-        suppressed = false
-        keyPendingUntilMs = 0
-        MeterSongDiag.emit("window open: $reason")
-        pushDirect()
-        scheduleClear()
-    }
-
-    private fun scheduleClear() {
-        val context = app()
-        if (context != null && persistOn(context)) return
-        val main = handler ?: return
-        val now = SystemClock.uptimeMillis()
-        if (showUntilMs <= 0) showUntilMs = now + WINDOW_MS
-        val delay = (showUntilMs - now).coerceIn(0L, WINDOW_MS)
-        main.removeCallbacks(clearTask)
-        main.postDelayed(clearTask, delay)
-    }
-
-    private fun resetSession() {
-        handler?.removeCallbacks(clearTask)
-        handler?.removeCallbacks(keyShowTask)
-        stopPersistTick()
-        if (!lastSentTitle.isNullOrEmpty()) sendRaw("", "", "")
-        closedGuard = false
-        lastTitle = null
-        lastArtist = null
-        lastAlbum = null
-        keyTitle = null
-        keyArtist = null
-        lastSentTitle = null
-        lastSentArtist = null
-        lastSentAlbum = null
-        meterBinder = null
-        lastPlayingState = 0
-        lastActivatedState = -1
-        showUntilMs = 0
-        keyPendingUntilMs = 0
-        lastDurationMs = 0
-        prevDurationMs = 0
-        prevArtist = null
-        prevAlbum = null
-        lastElapsedMs = -1
-        suppressed = true
+        applyMode(context)
+        if (activeMode == Mode.TOYOTA_METER) sendDirect()
     }
 
     private fun startPersistTick() {
@@ -480,12 +338,43 @@ object ToyotaMeterSong {
     @Synchronized
     private fun persistTick() {
         val context = app()
-        if (context == null || !enabled(context) || !persistOn(context)) {
+        if (context == null || !enabled(context) || !persistOn(context) || activeMode != Mode.TOYOTA_METER) {
             stopPersistTick()
             return
         }
         pushDirect()
         handler?.postDelayed(persistTask, PERSIST_TICK_MS)
+    }
+
+    private fun clearForce() {
+        handler?.removeCallbacks(fastRetryTask)
+        stopPersistTick()
+        fastRetryAttempts = 0
+        if (activeMode == Mode.TOYOTA_METER || meterBinder != null || !lastSentTitle.isNullOrEmpty()) {
+            lastSentTitle = null
+            lastSentArtist = null
+            lastSentAlbum = null
+            sendRaw("", "", "")
+        }
+        legacySink.publish(NowPlayingSnapshot())
+    }
+
+    private fun resetSession() {
+        handler?.removeCallbacks(fastRetryTask)
+        stopPersistTick()
+        fastRetryAttempts = 0
+        if (!lastSentTitle.isNullOrEmpty()) sendRaw("", "", "")
+        lastTitle = null
+        lastArtist = null
+        lastAlbum = null
+        lastSentTitle = null
+        lastSentArtist = null
+        lastSentAlbum = null
+        meterBinder = null
+        lastPlayingState = 0
+        lastActivatedState = -1
+        lastDurationMs = 0
+        lastElapsedMs = -1
     }
 
     @SuppressLint("PrivateApi", "DiscouragedPrivateApi")
@@ -599,15 +488,16 @@ object ToyotaMeterSong {
         }
     }
 
-    private fun sendRaw(rawTitle: String?, rawArtist: String?, rawAlbum: String?) {
+    private fun sendRaw(rawTitle: String?, rawArtist: String?, rawAlbum: String?, force: Boolean = false) {
+        MeterPatch.onMeterWritten()
         val title = rawTitle.orEmpty()
         val artist = rawArtist.orEmpty()
         val album = rawAlbum.orEmpty()
-        if (closedGuard && title.isNotEmpty()) return
-        if (title == lastSentTitle && artist == lastSentArtist && album == lastSentAlbum) {
-            val context = app()
-            if (context != null && persistOn(context) &&
-                SystemClock.uptimeMillis() - lastSendAt < PERSIST_DEDUP_MS) return
+        if (!force && meterBinder != null &&
+            title == lastSentTitle && artist == lastSentArtist && album == lastSentAlbum) {
+            if (title.isNotEmpty()) syncPlaying()
+            MeterSongDiag.emit("skip duplicate song")
+            return
         }
         MeterSongDiag.emit("sendRaw enter")
         try {
@@ -665,11 +555,6 @@ object ToyotaMeterSong {
                         lastSentAlbum = album
                         MeterSongDiag.emit("sent ok title=$title artist=$artist album=$album")
                         warned = false
-                        lastSendAt = SystemClock.uptimeMillis()
-                        if (title.isNotEmpty()) {
-                            val context = app()
-                            if (context != null && !persistOn(context)) scheduleClear()
-                        }
                     } else {
                         MeterSongDiag.emit("meter replied 0 (transaction ok but song not accepted)")
                     }

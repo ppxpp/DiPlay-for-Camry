@@ -14,6 +14,15 @@ internal class CeamInstrumentMediaSink(private val report: (String) -> Unit) : I
 
     override fun publish(snapshot: NowPlayingSnapshot): Boolean = synchronized(lock) { publishLocked(snapshot) }
 
+    /** Clear dedupe/backoff and publish even when the text is unchanged (meter patch or icon change). */
+    fun forcePublish(snapshot: NowPlayingSnapshot): Boolean = synchronized(lock) {
+        lastText = null
+        failed = false
+        consecutiveFailures = 0
+        nextRetryAtMillis = 0L
+        publishLocked(snapshot)
+    }
+
     private fun publishLocked(snapshot: NowPlayingSnapshot): Boolean {
         MeterPatch.onMeterWritten()
         if (failed) return false

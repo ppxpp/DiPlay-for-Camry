@@ -147,12 +147,12 @@ adb logcat -v threadtime \
 
 | # | 操作 | 预期 |
 |---|---|---|
-| F1 | 播放音乐 | 仪表显示歌名/歌手/专辑；5s 窗口后按设置清屏或常显；切歌刷新 |
+| F1 | 播放音乐 | CarPlay 歌曲信息开 + 一直显示关：按 0.6.x CEAM 文本写入，变化时发送且不自动清除；CarPlay 歌曲信息开 + 一直显示开：走 ToyotaMeterSong 常显策略（不自动清除，每 2.5s 定时刷新）；CarPlay 歌曲信息关：两路均停止，一直显示也跟随关闭 |
 | F2 | 0152 补丁开/关 | 行为符合预期；失败重试/放弃逻辑正常（`DiPlay-MeterSong`/`meterpatch`） |
 | F3 | 音源图标选择 none/iqt/ipod/music | 切换后图标正确 |
-| F4 ⚠️ | 方控按键触发歌曲显示/切换常显 | **决策项**：`keyShow/togglePersist` 目前未接线；需定“接哪个键 / 删除” |
-| F5 | 仪表歌曲发送瞬时失败后恢复 | 失败按 1s→2s→4s…≤60s 指数退避重试；恢复后继续显示（不再一次失败就永久停用）；日志 `Vehicle: CEAM song text accepted=…` / `CEAM instrument unavailable …` |
-| F6 | 仪表媒体 sink 永久不可用（缺 CEAM 类/方法） | 立即停用且不再反复重试（一次日志即可），不影响其它功能 |
+| F4 ⚠️ | 方控按键触发歌曲显示/切换常显 | **决策项**：`togglePersist` 目前未接线；原 5 秒窗口及 `keyShow/showNow` 已删除 |
+| F5 | 仪表歌曲发送瞬时失败后恢复 | 0.6.x 模式：CEAM sink 按 1s→2s→4s…≤60s 退避重试（`Vehicle: CEAM song text accepted=…` / `CEAM instrument unavailable …`）；ToyotaMeterSong 常显模式：失败后 250ms 快重试最多 5 次（`DiPlay-MeterSong`）。恢复后继续显示 |
+| F6 | `MeterServer` / CEAM 永久不可用 | 不影响其它功能；CEAM 缺类/方法时立即停用并只记录一次；MeterServer 缺失只警告一次，服务恢复后仍可继续显示 |
 
 ## G. HUD 导航
 
@@ -228,5 +228,5 @@ adb logcat -v threadtime \
 - 方向盘共享单线程 `registrationWorker` 的头阻塞（依赖原车 Binder 行为）。
 - HUD 方向 int 码 / `METER_GUIDE_STATE_ARROWGUIDE` 常量（无 SDK stub，需实车）。
 - 仪表 `onNowPlaying` 在 IAP2 帧线程持锁做同步 Binder（B2，继承设计，可考虑隔离到专用 worker）。
-- 仪表 `keyShow/togglePersist/showNow` 死代码（F4 决策项）。
+- 仪表 `togglePersist` 死代码（F4 决策项）。
 - root card-logo 注入当前受 `RUNTIME_COMPATIBILITY_VERIFIED=false` 保护，未作为本轮实测通过项。
