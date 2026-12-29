@@ -7,6 +7,7 @@ public enum PioneerManagedApplication {
     AMAP("amap", "com.autonavi.amapauto"),
     TENCENT_MAP("tencent_map", "com.tencent.wecarnavi"),
     TENCENT_SPEECH("tencent_speech", "com.tencent.wecarspeech"),
+    WECARFLOW("wecarflow", "com.tencent.wecarflow"),
     EOM("eom", "jp.pioneer.ceam.eom");
 
     public final String id, packageName;
