@@ -10,6 +10,24 @@
     <string name="settings_camry_disabled">Adaptation off — connects as a standard head unit</string>
     <string name="settings_camry_detected">Auto-detection: Camry A-navigation head unit detected; adaptation enabled</string>
     <string name="settings_camry_not_detected">Auto-detection: not a Camry A-navigation head unit; adaptation disabled</string>
+    <string name="settings_camry_card_title">Fengyun Yuexiang desktop card</string>
+    <string name="settings_camry_card_description">Controls what DiPlay writes to the Fengyun Yuexiang desktop card. DiPlay\'s own widget is unaffected. Takes effect immediately.</string>
+    <string name="settings_camry_card_expression">Show expressions and greetings</string>
+    <string name="settings_camry_card_expression_description">Show a random expression and greeting on the Fengyun Yuexiang desktop card. Turning this off stops those updates.</string>
+    <string name="settings_camry_card_carplay_status">Show CarPlay status</string>
+    <string name="settings_camry_card_carplay_status_description">Show CarPlay connection status, destination and remaining distance on the Fengyun Yuexiang desktop card. Turning this off stops those updates.</string>
+    <string name="settings_camry_steering_wheel_keys_title">Steering-wheel keys</string>
+    <string name="settings_camry_steering_wheel_keys_description">When on, DiPlay takes over the steering-wheel key while CarPlay is connected and sends it to CarPlay. When off, that key keeps its original vehicle function. Changes take effect immediately.</string>
+    <string name="settings_camry_steering_wheel_key_previous">Steering-wheel previous-track key</string>
+    <string name="settings_camry_steering_wheel_key_previous_description">keyCode 555 (KEYCODE_EXTEND_WIRED_DOWN)</string>
+    <string name="settings_camry_steering_wheel_key_next">Steering-wheel next-track key</string>
+    <string name="settings_camry_steering_wheel_key_next_description">keyCode 554 (KEYCODE_EXTEND_WIRED_UP)</string>
+    <string name="settings_camry_steering_wheel_key_play_pause">Steering-wheel Mode key</string>
+    <string name="settings_camry_steering_wheel_key_play_pause_description">keyCode 567 (KEYCODE_EXTEND_WIRED_MODE); mapped to play/pause</string>
+    <string name="settings_camry_steering_wheel_key_phone">Steering-wheel phone key</string>
+    <string name="settings_camry_steering_wheel_key_phone_description">keyCode 561 (KEYCODE_EXTEND_WIRED_PHONE); short press answers, long press ends a call</string>
+    <string name="settings_camry_steering_wheel_key_siri">Steering-wheel voice key</string>
+    <string name="settings_camry_steering_wheel_key_siri_description">keyCode 570 (KEYCODE_EXTEND_WIRED_VR)</string>
     <string name="settings_camry_wait_for_boot_completed">Wait for system boot to complete before creating the hotspot</string>
     <string name="settings_camry_wait_for_boot_completed_description">While the head unit is starting, wait until Android has finished booting before creating the hotspot to avoid Wi-Fi initialization conflicts. There is no extra wait when the system is already booted. It takes effect on the next connection.</string>
 </resources>

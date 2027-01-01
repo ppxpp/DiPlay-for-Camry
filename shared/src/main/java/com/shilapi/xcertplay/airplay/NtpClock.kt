@@ -32,7 +32,8 @@ class NtpClock(
     private var socket: DatagramSocket? = null
     private var receiver: Thread? = null
     private var sender: Thread? = null
-    private var peer: InetSocketAddress? = null
+    // Written by the session thread, read by the receive thread.
+    @Volatile private var peer: InetSocketAddress? = null
 
     private var clockOffsetNs = wallClockNtpOffsetNs(System.nanoTime())
     private val delays = DoubleArray(DELAY_WINDOW) { Double.POSITIVE_INFINITY }
@@ -113,7 +114,9 @@ class NtpClock(
             try {
                 sock.receive(packet)
             } catch (error: Exception) {
-                if (running.get()) continue else return
+                if (!running.get()) return
+                runCatching { Thread.sleep(250L) }
+                continue
             }
             val message = packet.data.copyOf(packet.length)
             val address = packet.address
@@ -126,7 +129,7 @@ class NtpClock(
     private fun handleMessage(message: ByteArray, source: InetSocketAddress) {
         when (message[1].toInt() and 0xff) {
             PT_REQUEST -> respondToRequest(message, source)
-            PT_RESPONSE -> handleResponse(message)
+            PT_RESPONSE -> if (source.address == peer?.address) handleResponse(message)
         }
     }
 

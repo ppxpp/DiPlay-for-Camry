@@ -10,6 +10,24 @@
     <string name="settings_camry_disabled">未启用适配，按普通车机连接</string>
     <string name="settings_camry_detected">自动识别：当前车机为凯美瑞 A 导航，适配已启用</string>
     <string name="settings_camry_not_detected">自动识别：当前车机不是凯美瑞 A 导航，适配未启用</string>
+    <string name="settings_camry_card_title">丰云悦享桌面卡片</string>
+    <string name="settings_camry_card_description">控制写入桌面丰云悦享卡片的内容，不影响 DiPlay 自己的桌面小部件。立即生效。</string>
+    <string name="settings_camry_card_expression">显示表情和祝福语</string>
+    <string name="settings_camry_card_expression_description">在丰云悦享桌面卡片上随机显示表情和祝福语。关闭后停止发送这些内容。</string>
+    <string name="settings_camry_card_carplay_status">显示 CarPlay 状态</string>
+    <string name="settings_camry_card_carplay_status_description">在丰云悦享桌面卡片上显示 CarPlay 连接状态、导航目的地和剩余距离。关闭后停止发送这些内容。</string>
+    <string name="settings_camry_steering_wheel_keys_title">方向盘按键</string>
+    <string name="settings_camry_steering_wheel_keys_description">开启时，CarPlay 连接后由 DiPlay 接管对应方向盘按键并发送给 CarPlay；关闭后该按键交还原车处理。立即生效。</string>
+    <string name="settings_camry_steering_wheel_key_previous">方向盘上一曲键</string>
+    <string name="settings_camry_steering_wheel_key_previous_description">keyCode 555（KEYCODE_EXTEND_WIRED_DOWN）</string>
+    <string name="settings_camry_steering_wheel_key_next">方向盘下一曲键</string>
+    <string name="settings_camry_steering_wheel_key_next_description">keyCode 554（KEYCODE_EXTEND_WIRED_UP）</string>
+    <string name="settings_camry_steering_wheel_key_play_pause">方向盘 Mode 键</string>
+    <string name="settings_camry_steering_wheel_key_play_pause_description">keyCode 567（KEYCODE_EXTEND_WIRED_MODE），映射为播放/暂停</string>
+    <string name="settings_camry_steering_wheel_key_phone">方向盘电话键</string>
+    <string name="settings_camry_steering_wheel_key_phone_description">keyCode 561（KEYCODE_EXTEND_WIRED_PHONE），短按接听、长按挂断</string>
+    <string name="settings_camry_steering_wheel_key_siri">方向盘语音键</string>
+    <string name="settings_camry_steering_wheel_key_siri_description">keyCode 570（KEYCODE_EXTEND_WIRED_VR）</string>
     <string name="settings_camry_wait_for_boot_completed">等待系统开机完成后再创建热点</string>
     <string name="settings_camry_wait_for_boot_completed_description">车机开机期间先等系统开机完成，再创建热点，减少 Wi-Fi 初始化冲突；系统已完成启动时不会额外等待。下次连接 CarPlay 时生效。</string>
 </resources>

@@ -30,6 +30,8 @@
     <!-- The centre card also follows whichever launcher is the default home. -->
     <queries>
         <package android:name="com.byd.carsettings" />
+        <!-- Opt-in (#1450): Android's own Bluetooth player, asked to take audio focus back. -->
+        <package android:name="com.android.bluetooth" />
         <intent>
             <action android:name="android.intent.action.VIEW" />
             <data android:scheme="content" android:mimeType="application/vnd.android.package-archive" />
@@ -44,6 +46,12 @@
         </intent>
     </queries>
     <application>
+        <service android:name="com.shilapi.xcertplay.PioneerCardStartupService"
+            android:exported="true" android:permission="android.permission.DUMP">
+            <intent-filter>
+                <action android:name="jp.pioneer.ceam.test" />
+            </intent-filter>
+        </service>
         <service
             android:name="com.efs.sdk.memleaksdk.monitor.UMonitorService"
             tools:node="remove"
@@ -80,13 +88,22 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <!-- allowEmbedded: a launcher card (Dudu, DiYou) is a private display that the launcher owns. Android opens
+             another app's screen on it only when that screen allows embedding; otherwise it moves the whole task back
+             to the main display (#463). DiPlayActivity, SameTaskCarPlayHostActivity and CarPlayVideoActivity open
+             in DiPlay's own task, so each of them allows it. CarPlayHostActivity, in its own task, does not. -->
         <activity android:name="com.shilapi.xcertplay.DiPlayActivity"
             android:exported="true" android:launchMode="singleTop"
             android:resizeableActivity="true"
+            android:allowEmbedded="true"
             android:configChanges="density|keyboardHidden|orientation|screenLayout|screenSize|smallestScreenSize|uiMode"
             android:theme="@style/Theme.Xcertplay">
 
         </activity>
+        <activity-alias
+            android:name="com.gtmc.app.fengyunyx.common.ui.score.ScoreActivity"
+            android:targetActivity="com.shilapi.xcertplay.DiPlayActivity"
+            android:exported="true" />
         <activity
             android:name="com.shilapi.xcertplay.feedback.FeedbackActivity"
             android:exported="false"
@@ -148,6 +165,18 @@
                 <action android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED" />
             </intent-filter>
         </receiver>
+        <!-- The same CarPlay screen in DiPlay's own task, declared as it was up to 0.2.11, for launchers that show
+             that task in a card or picture-in-picture window (#463). CarPlayScreen chooses between the two. -->
+        <activity
+            android:name="com.shilapi.xcertplay.SameTaskCarPlayHostActivity"
+            android:configChanges="density|keyboardHidden|orientation|screenLayout|screenSize|smallestScreenSize|uiMode"
+            android:exported="false"
+            android:launchMode="singleTask"
+            android:resizeableActivity="true"
+            android:allowEmbedded="true"
+            android:screenOrientation="fullSensor"
+            android:theme="@style/Theme.Xcertplay"
+            android:windowSoftInputMode="adjustResize" />
 
         <activity
             android:name="com.shilapi.xcertplay.AdbClusterActivity"
@@ -166,6 +195,7 @@
             android:name="com.shilapi.xcertplay.CarPlayVideoActivity"
             android:configChanges="density|keyboardHidden|orientation|screenLayout|screenSize|smallestScreenSize|uiMode"
             android:exported="false"
+            android:allowEmbedded="true"
             android:theme="@style/Theme.Xcertplay" />
 
         <activity
@@ -223,12 +253,12 @@
         <receiver
             android:name="com.shilapi.xcertplay.BootReceiver"
             android:enabled="true"
-            android:exported="false">
+            android:exported="false"
+            android:directBootAware="true">
             <intent-filter android:priority="500">
+                <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
-            </intent-filter>
-            <intent-filter>
-                <action android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>
         </receiver>
 

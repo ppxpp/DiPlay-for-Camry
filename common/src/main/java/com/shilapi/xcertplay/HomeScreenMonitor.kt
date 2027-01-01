@@ -1,5 +1,6 @@
 package com.shilapi.xcertplay
 
+import android.app.AppOpsManager
 import android.app.usage.UsageEvents
 import android.app.usage.UsageStatsManager
 import android.content.Context
@@ -7,6 +8,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Handler
 import android.os.Looper
+import android.os.Process
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.TimeUnit
@@ -17,7 +19,14 @@ import java.util.concurrent.TimeUnit
  * activity in the owner's Usage Access events or Accessibility events.
  * Overlays and panels are not activities, so they leave the answer as it is.
  */
-internal class HomeScreenMonitor(context: Context, private val onChange: (Boolean) -> Unit) {
+internal class HomeScreenMonitor(
+    context: Context,
+    private val allowedPackages: Set<String>? = null,
+    private val useGrantedPermissionOnDefault: Boolean = false,
+    private val onChange: (Boolean) -> Unit,
+) {
+    constructor(context: Context, onChange: (Boolean) -> Unit) : this(context, null, false, onChange)
+
     private val context = context.applicationContext
     private val main = Handler(Looper.getMainLooper())
     private var executor: ScheduledExecutorService? = null
@@ -43,7 +52,7 @@ internal class HomeScreenMonitor(context: Context, private val onChange: (Boolea
         foregroundListener = listener
 
         // UsageStatsManager poller fallback
-        if (DiLink51ClusterMonitor.hasAccess(context)) {
+        if (hasAccess(context, useGrantedPermissionOnDefault)) {
             since = System.currentTimeMillis() - FIRST_LOOK_BACK_MILLIS
             newestTime = 0L
             newestPackage = null
@@ -72,7 +81,7 @@ internal class HomeScreenMonitor(context: Context, private val onChange: (Boolea
         }
     }
 
-    private fun isHomePackage(pkg: String): Boolean = pkg in homePackages
+    private fun isHomePackage(pkg: String): Boolean = pkg in (allowedPackages ?: homePackages)
 
     private fun poll() {
         val now = System.currentTimeMillis()
@@ -125,7 +134,13 @@ internal class HomeScreenMonitor(context: Context, private val onChange: (Boolea
         )
 
         // Accessibility alone is not a foreground source: this PR has no service dispatching events.
-        fun hasAccess(context: Context): Boolean = DiLink51ClusterMonitor.hasAccess(context)
+        fun hasAccess(context: Context, useGrantedPermissionOnDefault: Boolean = false): Boolean {
+            if (!useGrantedPermissionOnDefault) return DiLink51ClusterMonitor.hasAccess(context)
+            val mode = context.getSystemService(AppOpsManager::class.java)
+                .checkOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), context.packageName)
+            return mode == AppOpsManager.MODE_ALLOWED || (mode == AppOpsManager.MODE_DEFAULT &&
+                context.checkSelfPermission("android.permission.PACKAGE_USAGE_STATS") == PackageManager.PERMISSION_GRANTED)
+        }
 
         /** Query all launcher packages declared on the system. */
         fun queryHomePackages(context: Context): Set<String> {

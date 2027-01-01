@@ -4,6 +4,14 @@ import java.io.Closeable
 
 enum class MediaCommand { PLAY, PAUSE, NEXT, PREVIOUS }
 
+/** One physical steering-wheel action. Media indices match CarPlayMediaButton (1..5). */
+sealed interface VehicleWheelAction {
+    data class Media(val index: Int) : VehicleWheelAction
+    data object Siri : VehicleWheelAction
+    data object AnswerCall : VehicleWheelAction
+    data object EndCall : VehicleWheelAction
+}
+
 data class NowPlayingSnapshot(
     val title: String = "",
     val artist: String = "",

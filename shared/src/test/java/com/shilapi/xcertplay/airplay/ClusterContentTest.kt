@@ -37,6 +37,24 @@ class ClusterContentTest {
             .invoke(session, request)
     }
 
+    @Test fun fullTeardownEndsTheSessionAfterItsResponseButPartialTeardownDoesNot() {
+        val session = session(CarPlayClusterDisplay.MAP_URL)
+        try {
+            setup(session)
+            teardown(session)
+            val closing = session.javaClass.getDeclaredField("disconnectAfterControlResponse").apply {
+                isAccessible = true
+            }
+            assertFalse(closing.getBoolean(session))
+            val request = RtspMessage.Request("TEARDOWN", "*", "RTSP/1.0", emptyMap(), ByteArray(0))
+            session.javaClass.getDeclaredMethod("handleTeardown", RtspMessage.Request::class.java).apply {
+                isAccessible = true
+            }.invoke(session, request)
+            assertTrue(closing.getBoolean(session))
+            assertFalse(session.isClosed)
+        } finally { session.close() }
+    }
+
     @Test fun aFailedShowUiMustNotClaimThatATurnCardHasBecomeAMap() {
         val initial = CarPlayClusterDisplay.Content.TURN_CARD.url
         val session = session(initial)

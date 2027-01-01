@@ -2,8 +2,14 @@ package com.shilapi.xcertplay.hud
 
 /** Coalesce interleaved route/detail frames without suppressing normal distance progress. */
 internal class PioneerGuidanceUpdates {
-    data class Guidance(val maneuverIndex: Int, val direction: String, val distance: Int, val road: String,
-        val guideMode: String = "TBT")
+    data class Guidance(
+        val maneuverIndex: Int,
+        val direction: String,
+        val distance: Int,
+        val road: String,
+        val guideMode: String = "TBT",
+        val directionCode: Int = 0,
+    )
     private var pendingIdentity: Triple<Int, String, String>? = null
     private var pendingSinceNs = 0L
     private var lastAttemptNs: Long? = null

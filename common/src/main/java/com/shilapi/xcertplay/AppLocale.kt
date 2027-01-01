@@ -22,8 +22,10 @@ object AppLocale {
     const val SPANISH = "es"
     const val UKRAINIAN = "uk"
     const val JAPANESE = "ja"
+    const val KOREAN = "ko"
 
     const val ITALIAN = "it"
+    const val TURKISH = "tr"
 
     /** Selectable languages. Only Simplified Chinese and English resources ship. */
     val ALL = listOf(SIMPLIFIED_CHINESE, ENGLISH)
@@ -155,11 +157,13 @@ object AppLocale {
         SPANISH -> "Español"
         UKRAINIAN -> "Українська"
         JAPANESE -> "日本語"
+        KOREAN -> "한국어"
         ITALIAN -> "Italiano"
+        TURKISH -> "Türkçe"
         else -> language
     }
 
-    private fun locale(language: String): Locale? = when (language) {
+    internal fun locale(language: String): Locale? = when (language) {
         ENGLISH -> Locale.ENGLISH
         SIMPLIFIED_CHINESE -> Locale.SIMPLIFIED_CHINESE
         TRADITIONAL_CHINESE -> Locale.TRADITIONAL_CHINESE
@@ -168,7 +172,9 @@ object AppLocale {
         SPANISH -> Locale("es")
         UKRAINIAN -> Locale("uk")
         JAPANESE -> Locale.JAPANESE
+        KOREAN -> Locale.KOREAN
         ITALIAN -> Locale.ITALIAN
+        TURKISH -> Locale("tr")
         else -> null
     }
 }

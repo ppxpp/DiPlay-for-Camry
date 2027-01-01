@@ -21,7 +21,7 @@ class MediaBufferPersistenceTest {
 
     @Test fun freshInstallUsesTheDefaultForBothTransports() {
         assertEquals(300, AirPlayPersistence.loadMediaBufferMillis(context, wireless = true))
-        assertEquals(300, AirPlayPersistence.loadMediaBufferMillis(context, wireless = false))
+        assertEquals(100, AirPlayPersistence.loadMediaBufferMillis(context, wireless = false))
     }
 
     @Test fun wiredAndWirelessAreSavedSeparately() {
@@ -45,8 +45,10 @@ class MediaBufferPersistenceTest {
         assertEquals(1000, AirPlayPersistence.loadMediaBufferMillis(context, wireless = true))
     }
 
-    @Test fun wirelessRejectsWiredOnlyPresets() {
+    @Test fun wirelessAcceptsShortPresetsAndRejectsUnknownDelays() {
         AirPlayPersistence.saveMediaBufferMillis(context, wireless = true, millis = 100)
+        assertEquals(100, AirPlayPersistence.loadMediaBufferMillis(context, wireless = true))
+        AirPlayPersistence.saveMediaBufferMillis(context, wireless = true, millis = 250)
         assertEquals(300, AirPlayPersistence.loadMediaBufferMillis(context, wireless = true))
     }
 }

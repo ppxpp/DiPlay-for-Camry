@@ -31,19 +31,97 @@ class NavigationWidget : AppWidgetProvider() {
 /** Follows [CarPlayGlance] and redraws every placed widget, at most once a second. */
 internal object NavigationWidgetUpdater {
     private const val MIN_INTERVAL_MILLIS = 1_000L
+    private const val PIONEER_RESEND_INTERVAL_MILLIS = 10_000L
+    private const val PIONEER_STARTUP_FAST_RESEND_INTERVAL_MILLIS = 1_000L
+    private const val PIONEER_STARTUP_RESEND_INTERVAL_MILLIS = 2_000L
+    private const val PIONEER_STARTUP_FAST_WINDOW_MILLIS = 3_000L
+    private const val PIONEER_STARTUP_WINDOW_MILLIS = 30_000L
+
+    private data class PioneerFace(val expression: String, val blessing: String)
+
+    private val pioneerFaces = listOf(
+        PioneerFace("^ω^", "常欢喜"),
+        PioneerFace("=ω=", "皆顺遂"),
+        PioneerFace("^▽^", "皆如意"),
+        PioneerFace("^3^", "心无忧"),
+        PioneerFace(">ω<", "岁长安"),
+        PioneerFace("^ε^", "长安宁"),
+        PioneerFace("^ω^", "常安康"),
+        PioneerFace("=ω=", "好心情"),
+    )
 
     private val worker = Handler(HandlerThread("diplay-widget").apply { start() }.looper)
     @Volatile private var context: Context? = null
     private var lastRender = 0L // worker thread
     private var pending = false // worker thread
+    private var lastPioneerMessage: String? = null
+    private var lastPioneerSentAt = 0L
+    private var pioneerFace: PioneerFace? = null
+    private var pioneerDesktopSeen = false
+    private var lastPioneerFaceSentAt: Long? = null
+    private var pioneerStartupFastUntil = 0L
+    private var pioneerStartupUntil = 0L
     private val render = Runnable {
         pending = false
         lastRender = SystemClock.elapsedRealtime()
         val app = context ?: return@Runnable
+        val glance = CarPlayGlance.snapshot()
+        val pioneerCard = com.shilapi.xcertplay.pioneer.PioneerUsbPolicy.matchesDevice()
+        if (pioneerCard) {
+            val showExpression = com.shilapi.xcertplay.pioneer.PioneerCardSettings.showExpression(app)
+            val showCarPlayStatus = com.shilapi.xcertplay.pioneer.PioneerCardSettings.showCarPlayStatus(app)
+            val inPioneerStartupWindow = lastRender <= pioneerStartupUntil
+            val resendInterval = when {
+                lastRender <= pioneerStartupFastUntil -> PIONEER_STARTUP_FAST_RESEND_INTERVAL_MILLIS
+                inPioneerStartupWindow -> PIONEER_STARTUP_RESEND_INTERVAL_MILLIS
+                else -> PIONEER_RESEND_INTERVAL_MILLIS
+            }
+            if (!showExpression) {
+                lastPioneerFaceSentAt = null
+                pioneerFace = null
+            } else {
+                runCatching {
+                    val lastFace = lastPioneerFaceSentAt
+                    if (lastFace == null || lastRender - lastFace >= resendInterval) {
+                        val face = pioneerFace ?: pioneerFaces.random().also { pioneerFace = it }
+                        if (lastFace == null || inPioneerStartupWindow) sendPioneerScore(app, "0", face.blessing)
+                        sendPioneerScore(app, face.expression, "")
+                        lastPioneerFaceSentAt = lastRender
+                    }
+                }
+            }
+            if (!showCarPlayStatus) {
+                lastPioneerMessage = null
+            } else {
+                runCatching {
+                    val meters = glance.remainingMeters?.takeIf { it >= 0 }
+                    val detail = when {
+                        !glance.connected -> "目的地：暂无导航"
+                        meters != null -> "距目的地 " + distance(app, meters)
+                        glance.maneuverType == null -> "目的地：暂无导航"
+                        else -> "剩余距离待更新"
+                    }
+                    val messages = org.json.JSONArray()
+                    for (text in listOf(if (glance.connected) "CarPlay 已连接" else "CarPlay 未连接", detail)) {
+                        messages.put(org.json.JSONObject().put("tag", "com.shilapi.xcertplay.DiPlayActivity")
+                            .put("data", org.json.JSONObject().put("icon", "00").put("text", text)))
+                    }
+                    val message = messages.toString()
+                    if (message != lastPioneerMessage ||
+                        lastRender - lastPioneerSentAt >= resendInterval) {
+                        app.sendBroadcast(Intent("com.gtmc.app.fengyunyx.widget.send.message")
+                            .setComponent(ComponentName("jp.pioneer.ceam.thirdpartyservice", "com.gtmc.app.fengyunyx.widget.WidgetReceiver"))
+                            .putExtra("message", message))
+                        lastPioneerMessage = message
+                        lastPioneerSentAt = lastRender
+                    }
+                }
+            }
+            if (inPioneerStartupWindow && (showExpression || showCarPlayStatus)) schedule()
+        }
         val manager = AppWidgetManager.getInstance(app)
         val ids = runCatching { manager.getAppWidgetIds(ComponentName(app, NavigationWidget::class.java)) }.getOrNull()
         if (ids == null || ids.isEmpty()) return@Runnable
-        val glance = CarPlayGlance.snapshot()
         runCatching { manager.updateAppWidget(ids, views(app, glance)) }
         // Route state has expiry deadlines. Keep checking while an instruction is visible,
         // including when the iPhone stops sending updates without ending the session.
@@ -54,7 +132,35 @@ internal object NavigationWidgetUpdater {
         if (context != null) return
         context = appContext.applicationContext
         CarPlayGlance.listener = { worker.post(::schedule) }
-        worker.post(::schedule)
+        refreshPioneerCard()
+    }
+
+    fun refreshPioneerCard(desktopVisible: Boolean = false) {
+        worker.post {
+            if (desktopVisible) {
+                if (pioneerDesktopSeen) pioneerFace = pioneerFaces.filter { it.expression != pioneerFace?.expression }.random()
+                pioneerDesktopSeen = true
+            }
+            lastPioneerMessage = null
+            lastPioneerFaceSentAt = null
+            val startupAt = SystemClock.elapsedRealtime()
+            pioneerStartupFastUntil = startupAt + PIONEER_STARTUP_FAST_WINDOW_MILLIS
+            pioneerStartupUntil = startupAt + PIONEER_STARTUP_WINDOW_MILLIS
+            schedule()
+        }
+    }
+
+    private fun sendPioneerScore(app: Context, score: String, unit: String) {
+        val payload = org.json.JSONObject()
+            .put("resultCode", 1)
+            .put("errorMsg", "")
+            .put("title", "")
+            .put("unit", unit)
+            .put("score", score)
+            .put("tag", "")
+        app.sendBroadcast(Intent("com.gtmc.app.fengyunyx.widget.send.score")
+            .setComponent(ComponentName("jp.pioneer.ceam.thirdpartyservice", "com.gtmc.app.fengyunyx.widget.WidgetReceiver"))
+            .putExtra("score", payload.toString()))
     }
 
     private fun schedule() {
@@ -66,7 +172,7 @@ internal object NavigationWidgetUpdater {
 
     fun views(context: Context, glance: CarPlayGlance.Snapshot): RemoteViews {
         val views = RemoteViews(context.packageName, R.layout.widget_navigation)
-        val target = if (glance.connected) CarPlayHostActivity::class.java else DiPlayActivity::class.java
+        val target = if (glance.connected) CarPlayScreen.target(context) else DiPlayActivity::class.java
         views.setOnClickPendingIntent(
             R.id.widget_root,
             PendingIntent.getActivity(
@@ -121,10 +227,9 @@ internal object NavigationWidgetUpdater {
         else -> R.drawable.ic_maneuver_straight
     }
 
-    private fun distance(context: Context, meters: Long): String = when {
+    internal fun distance(context: Context, meters: Long): String = when {
         meters < 1_000 -> context.getString(R.string.widget_distance_meters, ((meters + 5) / 10 * 10).toInt())
-        meters < 10_000 -> context.getString(R.string.widget_distance_km_decimal, meters / 1000.0)
-        else -> context.getString(R.string.widget_distance_km, ((meters + 500) / 1000).toInt())
+        else -> context.getString(R.string.widget_distance_km_decimal, meters / 1000.0)
     }
 
     private fun duration(context: Context, seconds: Long): String {

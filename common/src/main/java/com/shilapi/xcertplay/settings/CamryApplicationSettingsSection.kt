@@ -83,12 +83,14 @@ internal object CamryApplicationSettingsSection {
                     PioneerManagedApplication.AMAP -> R.string.settings_camry_apps_amap
                     PioneerManagedApplication.TENCENT_MAP -> R.string.settings_camry_apps_tencent_map
                     PioneerManagedApplication.TENCENT_SPEECH -> R.string.settings_camry_apps_tencent_speech
+                    PioneerManagedApplication.WECARFLOW -> R.string.settings_camry_apps_wecarflow
                     PioneerManagedApplication.EOM -> R.string.settings_camry_apps_eom
                 })
                 val description = context.getString(when (target) {
                     PioneerManagedApplication.AMAP -> R.string.settings_camry_apps_amap_description
                     PioneerManagedApplication.TENCENT_MAP -> R.string.settings_camry_apps_tencent_map_description
                     PioneerManagedApplication.TENCENT_SPEECH -> R.string.settings_camry_apps_tencent_speech_description
+                    PioneerManagedApplication.WECARFLOW -> R.string.settings_camry_apps_wecarflow_description
                     PioneerManagedApplication.EOM -> R.string.settings_camry_apps_eom_description
                 })
                 indexText(title); indexText(description)

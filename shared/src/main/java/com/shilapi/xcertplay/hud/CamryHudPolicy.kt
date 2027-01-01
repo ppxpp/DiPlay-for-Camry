@@ -5,6 +5,7 @@ import kotlin.math.abs
 
 /** User choices are independent of the OEM road/cross-image metadata. */
 enum class CamryHudStrategy { FIXED_DISTANCE, MANEUVER_DISTANCE, ADAPTIVE }
+enum class CamryHudGuidanceMode(val legacyValue: Int) { TBT(2), ARROWGUIDE(1) }
 enum class CamryHudAdvance(
     val turnSeconds: Int, val turnFloorMeters: Int,
     val complexSeconds: Int, val complexFloorMeters: Int,
@@ -28,6 +29,7 @@ data class CamryHudConfig(
     val complexMeters: Int = 1000,
     val straightMeters: Int = 100,
     val advance: CamryHudAdvance = CamryHudAdvance.STANDARD,
+    val guidanceMode: CamryHudGuidanceMode = CamryHudGuidanceMode.TBT,
 )
 
 /** Runs only on the navigation worker. Samples are actual distance TLVs, never maintenance ticks. */
