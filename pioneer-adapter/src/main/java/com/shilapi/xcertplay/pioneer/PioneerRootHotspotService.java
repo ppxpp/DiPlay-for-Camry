@@ -108,7 +108,7 @@ public final class PioneerRootHotspotService {
     }
     static boolean hotspotAllowed(String action,String token,boolean authorized,boolean enabled) {
         return action!=null && token!=null && token.matches("[0-9a-f]{32}") && authorized &&
-            Arrays.asList("PREPARE","PREPARE_LOCAL_ONLY","RESUME_LOCAL_ONLY","START","START_AP_ONLY","EARLY_AP","EARLY_AP_5GHZ","OBSERVE_FIRST_5GHZ","FIVE_GHZ","FIREWALL","STATUS","STOP","STOP_OWNED","RELEASE").contains(action) &&
+            Arrays.asList("PREPARE","PREPARE_LOCAL_ONLY","RESUME_LOCAL_ONLY","EARLY_AP_5GHZ","FIREWALL","STATUS","STOP","STOP_OWNED","RELEASE").contains(action) &&
             (enabled || action.equals("STOP_OWNED") || action.equals("RELEASE"));
     }
     public static synchronized JSONObject execute(JSONObject payload, JSONObject owner, File files, Callable<Boolean> current) throws Exception {
@@ -121,7 +121,7 @@ public final class PioneerRootHotspotService {
         File runner=asset(payload.getString("runner"),"pioneer-command-runner",owner,files);
         String gate="-";
         if(payload.has("gate")) {
-            if(!action.equals("PREPARE") && !action.equals("PREPARE_LOCAL_ONLY") && !action.equals("OBSERVE_FIRST_5GHZ") && !action.equals("EARLY_AP_5GHZ"))throw new SecurityException("Invalid AP gate action");
+            if(!action.equals("PREPARE") && !action.equals("PREPARE_LOCAL_ONLY") && !action.equals("EARLY_AP_5GHZ"))throw new SecurityException("Invalid AP gate action");
             gate=asset(payload.getString("gate"),"pioneer-ap-frequency-gate",owner,files).getPath();
         }
         if(!current.call())throw new InterruptedException("Hotspot cancelled");

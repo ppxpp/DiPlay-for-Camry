@@ -11,11 +11,10 @@ import com.shilapi.xcertplay.pioneer.PioneerRootIpc
 
 /** Per-connection handle: closing an old handle cannot close a reused hotspot. */
 class PioneerVehicleHotspot(context: Context, private var isCancelled: () -> Boolean,
-    private val log: (String) -> Unit, private val reconcileBootHotspot: Boolean = false) : WirelessHotspotManager {
+    private val log: (String) -> Unit) : WirelessHotspotManager {
     companion object {
         fun configuredSsid(context: Context): String? {
-            val wifi=context.applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
-            return PioneerHotspotConfiguration.configuredSsid(context, wifi)
+            return PioneerHotspotConfiguration.configuredSsid(context)
         }
     }
     private val app=context.applicationContext.also { PioneerHotspotRetention.initialize(it) }
@@ -56,7 +55,7 @@ class PioneerVehicleHotspot(context: Context, private var isCancelled: () -> Boo
         retained.bindTiming(onTiming);retained.bindPreparation(onPreparation)
         delegate=retained;reused=true
     }
-    private fun current(): OwnedPioneerHotspot = delegate ?: OwnedPioneerHotspot(app,{ isCancelled() },log,reconcileBootHotspot).also { it.bindTiming(onTiming);it.bindPreparation(onPreparation);delegate=it }
+    private fun current(): OwnedPioneerHotspot = delegate ?: OwnedPioneerHotspot(app,{ isCancelled() },log).also { it.bindTiming(onTiming);it.bindPreparation(onPreparation);delegate=it }
     @Synchronized override fun start(timeoutMillis: Long): WirelessHotspotInfo {
         check(!closed && !isCancelled()) { "Vehicle hotspot cancelled" }
         check(!started) { "Vehicle hotspot already started" }
@@ -100,14 +99,13 @@ class PioneerVehicleHotspot(context: Context, private var isCancelled: () -> Boo
         owned.bindCancellation { false }
         owned.bindTiming { _, _, _ -> }
         owned.bindPreparation {}
-        if (retainForAutomaticRetry && owned.retainable() && PioneerVehicleWireless.supported()) {
+        if (owned.retainable() && PioneerVehicleWireless.supported()) {
             owned.bindLog { android.util.Log.i("PioneerHotspot",it) }
-            PioneerHotspotRetention.retainForRetry(app,owned)
-        } else if (PioneerHotspotRetention.retention(app) == 0) {
-            owned.closeAndRestoreSta()
-        } else if(owned.retainable() && PioneerVehicleWireless.supported()) {
-            owned.bindLog { android.util.Log.i("PioneerHotspot",it) }
-            PioneerHotspotRetention.retain(app,owned)
-        } else owned.close()
+            if (retainForAutomaticRetry) PioneerHotspotRetention.retainForRetry(app,owned)
+            else PioneerHotspotRetention.retain(app,owned)
+        } else {
+            // The AP was not created by this lease (borrowed from the system); never stop it.
+            owned.close()
+        }
     }
 }

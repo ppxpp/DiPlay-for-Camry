@@ -16,7 +16,7 @@ import static org.junit.Assert.*;
 public class PioneerRootHotspotServiceTest {
     private static final String TOKEN="0123456789abcdef0123456789abcdef";
     @Test public void disabledAdaptationOnlyAllowsPreviouslyAuthorizedCleanup() {
-        for(String action:new String[]{"PREPARE","PREPARE_LOCAL_ONLY","RESUME_LOCAL_ONLY","START","START_AP_ONLY","EARLY_AP","EARLY_AP_5GHZ","OBSERVE_FIRST_5GHZ","FIVE_GHZ","FIREWALL","STATUS","STOP"}) {
+        for(String action:new String[]{"PREPARE","PREPARE_LOCAL_ONLY","RESUME_LOCAL_ONLY","EARLY_AP_5GHZ","FIREWALL","STATUS","STOP"}) {
             assertFalse(PioneerRootHotspotService.hotspotAllowed(action,TOKEN,true,false));
             assertTrue(PioneerRootHotspotService.hotspotAllowed(action,TOKEN,true,true));
         }

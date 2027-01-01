@@ -59,14 +59,12 @@ public final class PioneerRootSessionHelper {
         if (args.length != 1 || Process.myUid() != 0) return;
         File descriptor = null; JSONObject request = null;
         AtomicBoolean closed = new AtomicBoolean();
-        Thread logoWorker = null;
         ConcurrentHashMap<String, Task> requests = new ConcurrentHashMap<>();
         Set<LocalSocket> peers = ConcurrentHashMap.newKeySet();
         ThreadPoolExecutor input = lane("root-ipc-input", 2, 8), control = lane("root-ipc-control", 2, 8),
             init = lane("root-ipc-permission", 2, 8), hotspot = lane("root-ipc-hotspot", 1, 1),
-            applications = lane("root-ipc-apps", 1, 4), tools = lane("root-ipc-tools", 1, 4), callbacks = lane("root-ipc-callback", 1, 4), diagnostics = lane("root-ipc-diagnostic", 1, 2);
+            tools = lane("root-ipc-tools", 1, 4), callbacks = lane("root-ipc-callback", 1, 4);
         AtomicInteger hotspotSlots = new AtomicInteger();
-        PioneerRootHudService hud = null;
         try {
             descriptor = new File(args[0]).getCanonicalFile();
             if (!descriptor.getPath().matches("/data/(?:data|user/[0-9]+)/[A-Za-z0-9_.]+/files/root-init/[0-9a-f-]{36}\\.json"))
@@ -90,7 +88,6 @@ public final class PioneerRootSessionHelper {
                 request.getLong("expiresAt") - request.getLong("requestedAtMs") > 60_000)
                 throw new IOException("ROOT_SERVICE_EXPIRED_BOOTSTRAP");
             final JSONObject owner = new JSONObject(request.toString()); final File marker = descriptor;
-            hud = new PioneerRootHudService(owner, files); final PioneerRootHudService hudService = hud;
             // Lock is stable across app/CarPlay restarts: never let two root Java owners overlap.
             File lockFile = new File(marker.getParentFile(), "owner.lock");
             try (FileOutputStream lockOutput = PioneerRootFiles.output(lockFile.getPath(),
@@ -108,7 +105,6 @@ public final class PioneerRootSessionHelper {
                         catch (Throwable ended) {
                             closed.set(true);
                             for (Task task : requests.values()) task.cancel();
-                            hudService.close();
                             for (LocalSocket peer : peers) try { peer.close(); } catch (IOException ignoredClose) { }
                             try { server.close(); } catch (IOException ignoredClose) { }
                             try { publish(marker, new JSONObject(owner.toString()).put("state", "CLOSED"), uid); } catch (Exception ignoredWrite) { }
@@ -121,7 +117,6 @@ public final class PioneerRootSessionHelper {
                         .put("pid", Process.myPid()).put("rootStart", processStart(Process.myPid()))
                         .put("readyAtMs", SystemClock.elapsedRealtime()).put("ipcVersion", PioneerRootIpc.VERSION);
                     publish(descriptor, request, uid); monitor.start();
-                    logoWorker = PioneerCardLogoHelper.start(owner, files, closed);
                     while (!closed.get()) {
                         LocalSocket peer = server.accept(); peers.add(peer);
                         try { input.execute(() -> {
@@ -148,10 +143,8 @@ public final class PioneerRootSessionHelper {
                                     case "HOTSPOT": case "HOTSPOT_WARM": executor = hotspot; break;
                                     case "TASK": executor = init; break;
                                     case "CALLBACK": executor = callbacks; break;
-                                    case "APPLICATIONS": executor = applications; break;
-                                    case "ADB": case "PROBE": executor = tools; break;
-                                    case "DIAGNOSTIC": executor = diagnostics; break;
-                                    case "HOTSPOT_INTENT": case "CANCEL": case "PING": case "HUD_START": case "HUD_LEASE": case "HUD_STATUS": case "HUD_RELEASE": executor = control; break;
+                                    case "PROBE": executor = tools; break;
+                                    case "CANCEL": case "PING": executor = control; break;
                                     default: throw new IOException("ROOT_IPC_UNKNOWN_OPERATION");
                                 }
                                 boolean hotspotLane = operation.equals("HOTSPOT") || operation.equals("HOTSPOT_WARM");
@@ -176,7 +169,6 @@ public final class PioneerRootSessionHelper {
                                         started = true;
                                         switch (operation) {
                                             case "PING": result = new JSONObject().put("pid", Process.myPid()); break;
-                                            case "HOTSPOT_INTENT": result = PioneerRootHotspotService.userIntent(payload); break;
                                             case "CANCEL": {
                                                 Task target = requests.get(payload.getString("requestId"));
                                                 if (target != null) target.cancel();
@@ -189,12 +181,9 @@ public final class PioneerRootSessionHelper {
                                             }); break;
                                             case "HOTSPOT_WARM": result = PioneerRootHotspotService.warm(payload, owner, files); break;
                                             case "CALLBACK": result = PioneerRootHotspotService.callback(payload, owner, files); break;
-                                            case "APPLICATIONS": result = PioneerRootApplications.handle(payload, owner); break;
-                                            case "ADB": result = PioneerAdbHelper.runTask(payload.getBoolean("enabled")); break;
                                             case "PROBE": result = PioneerProbeRootHelper.runTask(
                                                 payload.optString("action"), payload.optString("command"), payload.optString("arg"), files, owner.getInt("uid")); break;
-                                            case "DIAGNOSTIC": result = PioneerRootDiagnostics.run(payload.getString("name"), () -> task.current(closed)); break;
-                                            default: result = hudService.handle(operation, payload); break;
+                                            default: throw new IOException("ROOT_IPC_UNKNOWN_OPERATION");
                                         }
                                         String completion = PioneerRootIpc.resultCompletion(result);
                                         respond(peer, task.id, "result", completion.equals("COMPLETED"), result,
@@ -221,10 +210,8 @@ public final class PioneerRootSessionHelper {
             android.util.Log.e("DiPlayRoot", "Unified service ended", error);
             if (request != null && descriptor != null) try { publish(descriptor, request.put("state", "ERROR").put("error", error.toString()), request.getInt("uid")); } catch (Exception ignored) { }
         } finally {
-            closed.set(true); if (hud != null) hud.close();
-            if (logoWorker != null) try { logoWorker.join(3000); }
-            catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
-            for (ThreadPoolExecutor executor : new ThreadPoolExecutor[]{input, control, init, hotspot, applications, tools, callbacks, diagnostics}) executor.shutdownNow();
+            closed.set(true);
+            for (ThreadPoolExecutor executor : new ThreadPoolExecutor[]{input, control, init, hotspot, tools, callbacks}) executor.shutdownNow();
             for (LocalSocket peer : peers) try { peer.close(); } catch (IOException ignored) { }
             deadlines.shutdownNow();
         }

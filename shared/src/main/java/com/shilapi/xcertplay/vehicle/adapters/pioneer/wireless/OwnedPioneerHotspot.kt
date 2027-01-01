@@ -43,14 +43,15 @@ internal object HotspotTransitionRecovery {
 
 /** A vehicle AP lease; it never stops an AP borrowed from another owner. */
 internal class OwnedPioneerHotspot(private val context: Context, @Volatile private var isCancelled: () -> Boolean,
-    private var log: (String) -> Unit, private val reconcileBootHotspot: Boolean = false) : WirelessHotspotManager {
+    private var log: (String) -> Unit) : WirelessHotspotManager {
+    private companion object { const val HOTSPOT_LOCK = "pioneer-wireless-hotspot.lock" }
     @Volatile private var onTiming: (String, Long, String) -> Unit = { _, _, _ -> }
     fun bindTiming(observer: (String, Long, String) -> Unit) { onTiming = observer }
     private var onPreparation: (String) -> Unit = {}
     fun bindPreparation(observer: (String) -> Unit) { onPreparation=observer }
     private val token=UUID.randomUUID().toString().replace("-","")
     private val journal=File(context.filesDir,"pioneer-wireless-hotspot.json")
-    private val lockFile=File(context.filesDir,PioneerBootApFrequency.HOTSPOT_LOCK)
+    private val lockFile=File(context.filesDir,HOTSPOT_LOCK)
     private var lockStream: FileOutputStream?=null
     private var leaseLock: FileLock?=null
     private var startupDeadline=Long.MAX_VALUE
@@ -66,9 +67,12 @@ internal class OwnedPioneerHotspot(private val context: Context, @Volatile priva
     fun resume(timeoutMillis: Long): WirelessHotspotInfo = synchronized(operation) {
         startupDeadline=SystemClock.elapsedRealtime()+timeoutMillis.coerceIn(1,180000)
         try {
+            // Reusing a retained AP costs one light check plus one radio audit. The AP was
+            // already configured and started by this app, so credentials are not read back.
             validateReadyLight()
+            val radio=radio()
+            check(radio.type==3 && radio.frequency in 5000..5924) { "Vehicle AP radio is not ready" }
             commands.run(if(state?.optBoolean("localOnly")==true) HotspotProbeAction.RESUME_LOCAL_ONLY else HotspotProbeAction.FIREWALL)
-            validateReady()
             checkNotNull(info)
         } finally { startupDeadline=Long.MAX_VALUE }
     }
@@ -80,8 +84,6 @@ internal class OwnedPioneerHotspot(private val context: Context, @Volatile priva
     private fun localOnlyRequested()=PioneerLocalOnlyPolicy.enabled(true,
         File(context.filesDir,PioneerLocalOnlyPolicy.DISABLE_FILE).exists())
     private fun apState()=wifi.javaClass.getMethod("getWifiApState").invoke(wifi) as Int
-    private fun apConfiguration()=wifi.javaClass.getMethod("getWifiApConfiguration").invoke(wifi) as? WifiConfiguration
-        ?: error("Vehicle hotspot configuration unavailable")
     private fun boot()=File("/proc/sys/kernel/random/boot_id").readText().trim()
     private fun checkCurrent() { check(!closed && !isCancelled() && SystemClock.elapsedRealtime()<startupDeadline) { "Vehicle hotspot cancelled" } }
     override fun start(timeoutMillis: Long): WirelessHotspotInfo = synchronized(operation) {
@@ -115,43 +117,38 @@ internal class OwnedPioneerHotspot(private val context: Context, @Volatile priva
                 initial = apState()
             }
             check(initial==11 || initial==13) { "Vehicle hotspot is changing state; retry after it settles" }
-            if (initial == 13 && PioneerHotspotConfiguration.needsSsidMigration(apConfiguration().SSID)) {
-                log("Vehicle AP uses the retired Camery- name; restarting to persist Camry-")
-                commands.run(HotspotProbeAction.STOP)
-                initial = apState()
-                check(initial == 11) { "Vehicle hotspot did not stop for SSID correction" }
+            val config: WifiConfiguration
+            if (initial == 13) {
+                // A retained AP has fixed app credentials already. If this is an old system AP
+                // from before the app ever generated its pair, stop it once so the fixed pair is
+                // written below; after that it is never reconfigured again.
+                val saved = PioneerHotspotConfiguration.savedConfiguration(context)
+                if (saved == null) {
+                    commands.run(HotspotProbeAction.STOP)
+                    initial = apState()
+                    check(initial == 11) { "Vehicle hotspot did not stop for initial configuration" }
+                    config = PioneerHotspotConfiguration.ensure(context, wifi)
+                } else {
+                    config = saved
+                }
+            } else {
+                config = PioneerHotspotConfiguration.ensure(context, wifi)
             }
-            val config=PioneerHotspotConfiguration.ensure(context, wifi)
-            // SoftApManager on this verified firmware ignores allowedKeyManagement and always
-            // configures WPA-PSK + proto WPA2 + CCMP. Verify the running supplicant instead.
-            log("Vehicle AP saved keyManagement=${config.allowedKeyManagement}; validating live AP security")
             configuration=config
-            var bootBandManaged = false
             if (initial == 13) {
                 awaitEarlyInterface()
                 val existing = radio()
                 log("Vehicle existing AP frequencyMHz=${existing.frequency}")
-                val savedAp = managedBootHotspot(previous, config)
-                val knownBootAp = reconcileBootHotspot && savedAp != null && savedAp.optString("boot") != boot()
                 if (existing.frequency !in 5000..5924) {
-                    if (!switchManagedBootHotspot()) {
-                        throw WirelessStartupException(WirelessStartupFailure.HOTSPOT_BAND_CONFLICT,
-                            "Existing vehicle AP is not 5 GHz")
-                    }
+                    throw WirelessStartupException(WirelessStartupFailure.HOTSPOT_BAND_CONFLICT,
+                        "Existing vehicle AP is not 5 GHz")
                 }
-                val currentBoot = boot()
-                val confirmedEarlierSwitch = PioneerHotspotRetention.keepMode(context) &&
-                    existing.frequency in 5000..5924 && previous != null &&
-                    previous.optString("boot") == currentBoot && matchesHotspot(previous, config) &&
-                    context.getSharedPreferences("camry-boot-hotspot", Context.MODE_PRIVATE)
-                        .getString("bandSwitchBoot", null) == currentBoot
-                bootBandManaged = knownBootAp || savedAp?.optString("boot") == currentBoot || confirmedEarlierSwitch
             }
-            val localOnly=PioneerLocalOnlyPolicy.enabled(initial==11 || bootBandManaged,
+            val localOnly=PioneerLocalOnlyPolicy.enabled(initial==11,
                 File(context.filesDir,PioneerLocalOnlyPolicy.DISABLE_FILE).exists())
             log("Vehicle AP localOnly=$localOnly owned=${initial==11} phoneCellular=UNVERIFIED")
             state=JSONObject().put("localOnly",localOnly).put("token",token).put("boot",boot()).put("created",initial==11)
-                .put("creationStarted",false).put("ssid",config.SSID).put("bootBandManaged",bootBandManaged)
+                .put("creationStarted",false).put("ssid",config.SSID)
                 .put("wifiWasEnabled",wifi.wifiState in listOf(WifiManager.WIFI_STATE_ENABLED,WifiManager.WIFI_STATE_ENABLING)).put("index",0).put("mac","")
             save()
             var apModeHandled=false
@@ -220,8 +217,6 @@ internal class OwnedPioneerHotspot(private val context: Context, @Volatile priva
             val mac=checkNotNull(iface.hardwareAddress).joinToString(":") { "%02X".format(it.toInt() and 255) }
             state!!.put("index",iface.index).put("mac",mac);save()
             checkCurrent()
-            val current=apConfiguration()
-            check(current.SSID==config.SSID && current.preSharedKey==config.preSharedKey) { "Vehicle hotspot configuration changed" }
             val address=Collections.list(iface.inetAddresses).filterIsInstance<Inet4Address>().singleOrNull {
                 !it.isLoopbackAddress && !it.isLinkLocalAddress
             } ?: error("Vehicle AP IPv4 address unavailable")
@@ -229,12 +224,6 @@ internal class OwnedPioneerHotspot(private val context: Context, @Volatile priva
             WirelessHotspotInfo(config.SSID,config.preSharedKey,Iap2WirelessSecurity.WPA_WPA2,
                 (radio.frequency-5000)/5,radio.frequency,mac,"bcm1",address,"5 GHz",
                 WirelessHotspotBackend.PIONEER_VEHICLE, listOf(address),iface.hardwareAddress).also {
-                if ((retainableOwner() || bootBandManaged) && PioneerHotspotRetention.keepMode(context)) {
-                    val managedAp = JSONObject().put("boot", boot()).put("ssid", config.SSID)
-                        .put("mac", mac).put("bootBandManaged", true)
-                    context.getSharedPreferences("diplay_car_hotspot", Context.MODE_PRIVATE).edit()
-                        .putString("camry_managed_boot_ap", managedAp.toString()).apply()
-                }
                 startupDeadline=Long.MAX_VALUE
                 info=it;log("Vehicle AP ready frequencyMHz=${radio.frequency} channel=${it.channel} interface=bcm1")
             }
@@ -257,48 +246,6 @@ internal class OwnedPioneerHotspot(private val context: Context, @Volatile priva
         }
     }
 
-    private fun matchesHotspot(previous: JSONObject, config: WifiConfiguration): Boolean {
-        val mac = NetworkInterface.getByName("bcm1")?.hardwareAddress
-            ?.joinToString(":") { "%02X".format(it.toInt() and 255) } ?: return false
-        return previous.optString("ssid") == config.SSID && previous.optString("mac").equals(mac, ignoreCase = true)
-    }
-
-    private fun retainableOwner(): Boolean =
-        state?.optBoolean("created") == true && state?.optBoolean("creationStarted") == true
-
-    private fun managedBootHotspot(previous: JSONObject?, config: WifiConfiguration): JSONObject? {
-        if (!PioneerHotspotRetention.keepMode(context)) return null
-        if (previous != null && (previous.optBoolean("staRestorePending") ||
-                previous.optBoolean("modeTransitionPending"))) return null
-        val saved = context.getSharedPreferences("diplay_car_hotspot", Context.MODE_PRIVATE)
-            .getString("camry_managed_boot_ap", null)?.let { runCatching { JSONObject(it) }.getOrNull() }
-        return listOfNotNull(previous, saved).firstOrNull {
-            ((it.optBoolean("created") && it.optBoolean("creationStarted")) ||
-                it.optBoolean("bootBandManaged")) && matchesHotspot(it, config)
-        }
-    }
-
-    private fun switchManagedBootHotspot(): Boolean {
-        checkCurrent()
-        val root = com.shilapi.xcertplay.pioneer.PioneerRootSession
-        val mode = root.request(context, "PROBE", JSONObject().put("action", "WIFI_POLICY"), 15_000) {
-            !closed && !isCancelled() && SystemClock.elapsedRealtime() < startupDeadline
-        }.getInt("mode")
-        if (mode != 2) return false
-        val boot = boot()
-        val prefs = context.getSharedPreferences("camry-boot-hotspot", Context.MODE_PRIVATE)
-        if (prefs.getString("bandSwitchBoot", null) == boot) return false
-        checkCurrent()
-        if (apState() != 13) return false
-        check(prefs.edit().putString("bandSwitchBoot", boot).commit())
-        log("Vehicle OEM boot AP band switch requested mode=$mode")
-        commands.run(HotspotProbeAction.FIVE_GHZ)
-        awaitEarlyInterface()
-        val frequency = radio().frequency
-        check(frequency in 5000..5924) { "OEM boot AP 5 GHz switch not confirmed" }
-        log("Vehicle OEM boot AP band switch confirmed frequencyMHz=$frequency")
-        return true
-    }
     private fun earlyStart(allowModeCorrection: Boolean = true): Boolean {
         // Only confirmed pre-request deferrals may fall back to PREPARE.
         return try {
@@ -456,16 +403,13 @@ internal class OwnedPioneerHotspot(private val context: Context, @Volatile priva
             iface.hardwareAddress?.joinToString(":") { "%02X".format(it.toInt() and 255) }==expected.bssid &&
             Collections.list(iface.inetAddresses).contains(expected.hostAddress)) { "Vehicle AP interface identity changed" }
         val t3=SystemClock.elapsedRealtime()
-        val current=apConfiguration()
-        check(current.SSID==configuration!!.SSID && current.preSharedKey==configuration!!.preSharedKey) { "Vehicle AP credentials changed" }
-        val t4=SystemClock.elapsedRealtime()
         if (full) {
             val radio=radio()
             check(radio.index==iface.index && radio.type==3 &&
                 (expected.frequencyMHz==null || radio.frequency==expected.frequencyMHz)) { "Vehicle AP radio changed" }
         }
-        val t5=SystemClock.elapsedRealtime()
-        log("hotspot validate parts current=${t1-t0} ap=${t2-t1} iface=${t3-t2} config=${t4-t3} radio=${t5-t4}")
+        val t4=SystemClock.elapsedRealtime()
+        log("hotspot validate parts current=${t1-t0} ap=${t2-t1} iface=${t3-t2} radio=${t4-t3}")
     }
     override fun connectionDiagnosticSnapshot()="vehicle_ap=${if(info!=null) "prepared" else "pending"} localOnly=${state?.optBoolean("localOnly")==true} phoneCellular=UNVERIFIED"
     fun closeRetained() = closeWithMode(returnToSta = true)
@@ -608,13 +552,12 @@ internal class OwnedPioneerHotspot(private val context: Context, @Volatile priva
         }
         val previous = RootCommand(context, old.getString("token"), { false }, log)
         val retainedKeep = old.optBoolean("retainedKeep")
-        val keep = PioneerHotspotRetention.keepMode(context)
-        if (retainedKeep && keep && old.getString("boot") == boot() &&
+        if (retainedKeep && old.getString("boot") == boot() &&
             !old.optBoolean("staRestorePending") && !old.optBoolean("modeTransitionPending")) {
-            // The app may have been restarted while an intentionally retained AP
-            // was still serving clients. Release old rules and adopt the live AP.
+            // The process may have restarted while the retained AP was still serving clients.
+            // Release old rules and adopt the live AP instead of restarting it.
             previous.run(HotspotProbeAction.RELEASE, true)
-        } else release(old, previous, returnToSta = retainedKeep && !keep)
+        } else release(old, previous, returnToSta = false)
         check(journal.delete()) { "Could not retire previous vehicle hotspot lease" }
         return old
     }

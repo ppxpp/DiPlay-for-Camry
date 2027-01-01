@@ -196,16 +196,8 @@ object HotspotProbeHelper {
                     firewall(log)
                     localOnly(log,refresh=true)
                 }
-                HotspotProbeAction.START, HotspotProbeAction.START_AP_ONLY -> {
-                    prepareLocalTraffic(log)
-                    start(packageName, log, warmSta = action != HotspotProbeAction.START_AP_ONLY)
-                    firewall(log)
-                }
-                HotspotProbeAction.OBSERVE_FIRST_5GHZ ->
-                    observeFirstFiveGhz(output!!, args.getOrNull(4), args.getOrNull(8) == "oem-ap-enabling", log)
-                HotspotProbeAction.EARLY_AP, HotspotProbeAction.EARLY_AP_5GHZ ->
-                    earlyAp(packageName, output, args.getOrNull(4), action == HotspotProbeAction.EARLY_AP_5GHZ, log)
-                HotspotProbeAction.FIVE_GHZ -> fiveGhz(log)
+                HotspotProbeAction.EARLY_AP_5GHZ ->
+                    earlyAp(packageName, output, args.getOrNull(4), true, log)
                 HotspotProbeAction.FIREWALL -> firewall(log)
                 HotspotProbeAction.STATUS -> status(log)
                 HotspotProbeAction.STOP -> stop(log)
