@@ -134,17 +134,21 @@ object PipelineReplay {
     val buffers = mutableSetOf<Int>()
     val cancelled = mutableSetOf<UsbRequest>()
     val closed = mutableSetOf<UsbRequest>()
+    val initialized = mutableSetOf<UsbRequest>()
     var submissions = 0
     var sequence = 0
     var timeout = false
     var rejectFrom = Int.MAX_VALUE
-    fun reset() { pending.clear(); buffers.clear(); cancelled.clear(); closed.clear()
+    fun reset() { pending.clear(); buffers.clear(); cancelled.clear(); closed.clear(); initialized.clear()
         submissions = 0; sequence = 0; timeout = false; rejectFrom = Int.MAX_VALUE }
 }
 @Implements(UsbRequest::class)
 class PipelineRequestShadow {
     @RealObject lateinit var request: UsbRequest
-    @Implementation fun initialize(connection: UsbDeviceConnection, endpoint: UsbEndpoint) = true
+    @Implementation fun initialize(connection: UsbDeviceConnection, endpoint: UsbEndpoint): Boolean {
+        PipelineReplay.initialized.add(request)
+        return true
+    }
     @Implementation(minSdk = 26) fun queue(buffer: ByteBuffer): Boolean {
         PipelineReplay.submissions++
         if (PipelineReplay.submissions >= PipelineReplay.rejectFrom) return false
@@ -153,7 +157,10 @@ class PipelineRequestShadow {
         return true
     }
     @Implementation fun cancel(): Boolean { PipelineReplay.cancelled.add(request); return true }
-    @Implementation fun close() { PipelineReplay.closed.add(request) }
+    @Implementation fun close() {
+        // UsbRequest.finalize() calls close() again after GC; ignore requests from earlier tests.
+        if (request in PipelineReplay.initialized) PipelineReplay.closed.add(request)
+    }
 }
 @Implements(UsbDeviceConnection::class)
 class PipelineConnectionShadow {
