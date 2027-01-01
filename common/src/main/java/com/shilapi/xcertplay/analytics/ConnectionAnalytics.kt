@@ -86,7 +86,7 @@ object ConnectionAnalytics {
                 ConnectionChannel.LWIP -> if (config.optimizedLwipEnabled) "lwip_optimized" else "lwip"
                 else -> progress.channel.name.lowercase()
             })
-            put("mfi_provider", config.mfiTarget.name.lowercase())
+            put("mfi_provider", "local")
             put("hotspot_mode", if (config.transport == CarPlayTransport.WIRELESS) config.wirelessHotspotMode.name.lowercase() else "not_applicable")
         }
         val initial = progress.snapshot()
@@ -166,7 +166,7 @@ object ConnectionAnalytics {
             "conn_backend" to "pending",
             "hotspot_mode" to if (wireless) mode.name.lowercase() else "not_applicable",
             "vehicle_adaptation" to vehicle.toString(),
-            "mfi_provider" to AirPlayPersistence.loadMfiTarget(app).name.lowercase(),
+            "mfi_provider" to "local",
             "release_track" to if (BuildConfig.DEBUG) "internal" else when {
                 version.contains("-alpha") -> "alpha"
                 version.contains("-beta") -> "beta"

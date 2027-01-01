@@ -17,7 +17,6 @@ import com.shilapi.xcertplay.iap2.session.Iap2Session
 import com.shilapi.xcertplay.network.ManualHotspotManager
 import com.shilapi.xcertplay.orchestration.*
 import com.shilapi.xcertplay.transport.Iap2IdentificationConfig
-import com.shilapi.xcertplay.transport.UsbDeviceId
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Test
@@ -48,7 +47,7 @@ class CarPlayControllerUsbServiceTest {
     }
 
     @Test fun wiredCloseDoesNotReportCompletionWhileUsbWorkerIsStillRunning() {
-        val controller = controller(UsbContext(true), CarPlayTransport.WIRED, MfiTarget.LOCAL)
+        val controller = controller(UsbContext(true), CarPlayTransport.WIRED)
         val worker = ReflectionHelpers.getField<ExecutorService>(controller, "executor")
         val entered = CountDownLatch(1)
         val release = CountDownLatch(1)
@@ -69,7 +68,7 @@ class CarPlayControllerUsbServiceTest {
     }
 
     @Test fun wiredCloseTimeoutDoesNotTreatRunningWorkerAsSafe() {
-        val controller = controller(UsbContext(true), CarPlayTransport.WIRED, MfiTarget.LOCAL)
+        val controller = controller(UsbContext(true), CarPlayTransport.WIRED)
         ReflectionHelpers.setField(controller, "wiredCloseTimeoutMillis", 50L)
         val worker = ReflectionHelpers.getField<ExecutorService>(controller, "executor")
         val entered = CountDownLatch(1)
@@ -94,7 +93,7 @@ class CarPlayControllerUsbServiceTest {
 
     @Test fun wiredCloseExceptionIsLoggedAndDoesNotBlockRestart() {
         val logs = mutableListOf<String>()
-        val controller = controller(UsbContext(true), CarPlayTransport.WIRED, MfiTarget.LOCAL, logs)
+        val controller = controller(UsbContext(true), CarPlayTransport.WIRED, logs)
         val csm = org.mockito.Mockito.mock(Iap2Session::class.java)
         org.mockito.Mockito.doThrow(IllegalStateException("close failed")).`when`(csm).close()
         ReflectionHelpers.setField(controller, "csm", csm)
@@ -106,7 +105,7 @@ class CarPlayControllerUsbServiceTest {
     @Test fun wiredCloseSetupExceptionDoesNotSkipRemainingCleanup() {
         val context = UsbContext(true)
         val logs = java.util.concurrent.CopyOnWriteArrayList<String>() // start() logs from its own threads too
-        val controller = controller(context, CarPlayTransport.WIRED, MfiTarget.LOCAL, logs)
+        val controller = controller(context, CarPlayTransport.WIRED, logs)
         controller.start()
         assertEquals(3, context.receivers.size)
         val hotspot = org.mockito.Mockito.mock(ManualHotspotManager::class.java)
@@ -122,7 +121,7 @@ class CarPlayControllerUsbServiceTest {
 
     @Test fun wirelessLocalCanBeCreatedAndReachMfiWithoutAUsbService() {
         val context = UsbContext(false)
-        val controller = controller(context, CarPlayTransport.WIRELESS, MfiTarget.LOCAL)
+        val controller = controller(context, CarPlayTransport.WIRELESS)
         controller.start()
         shadowOf(Looper.getMainLooper()).idle()
         assertTrue(statuses.contains(CarPlayStatus.DiscoveringMfi))
@@ -131,16 +130,12 @@ class CarPlayControllerUsbServiceTest {
     }
 
     @Test fun wiredStartReportsMissingUsbServiceWithoutRegisteringReceivers() {
-        missingServiceFailsNormally(CarPlayTransport.WIRED, MfiTarget.LOCAL)
-    }
-
-    @Test fun wirelessCh341ReportsMissingUsbServiceWithoutRegisteringReceivers() {
-        missingServiceFailsNormally(CarPlayTransport.WIRELESS, MfiTarget.USB_CH341)
+        missingServiceFailsNormally(CarPlayTransport.WIRED)
     }
 
     @Test fun reconnectMfiAlsoReportsMissingUsbServiceNormally() {
         val context = UsbContext(false)
-        val controller = controller(context, CarPlayTransport.WIRED, MfiTarget.LOCAL)
+        val controller = controller(context, CarPlayTransport.WIRED)
         controller.reconnectMfi()
         shadowOf(Looper.getMainLooper()).idle()
         assertTrue(statuses.single() is CarPlayStatus.Failed)
@@ -150,7 +145,7 @@ class CarPlayControllerUsbServiceTest {
 
     @Test fun availableWiredUsbStillRegistersAndClosesEveryIphoneReceiver() {
         val context = UsbContext(true)
-        val controller = controller(context, CarPlayTransport.WIRED, MfiTarget.LOCAL)
+        val controller = controller(context, CarPlayTransport.WIRED)
         controller.start()
         assertEquals(3, context.receivers.size)
         assertTrue(context.receivers.values.any { it.hasAction("${context.packageName}.IPHONE_USB_PERMISSION") })
@@ -166,7 +161,7 @@ class CarPlayControllerUsbServiceTest {
     @Test fun iphoneAttachesAndDetachesLeaveCountedLinesWithTheDeviceIdOnly() {
         val context = UsbContext(true)
         val logs = java.util.concurrent.CopyOnWriteArrayList<String>() // start() logs from its own threads too
-        val controller = controller(context, CarPlayTransport.WIRED, MfiTarget.LOCAL, logs)
+        val controller = controller(context, CarPlayTransport.WIRED, logs)
         controller.start()
         shadowOf(Looper.getMainLooper()).idle()
         fun deliver(action: String, deviceId: Int, vendor: Int = 0x05ac) {
@@ -201,46 +196,12 @@ class CarPlayControllerUsbServiceTest {
         }
     }
 
-    @Test fun availableWirelessCh341StillWaitsForMfiAndClosesItsPermissionReceiver() {
-        val context = UsbContext(true)
-        val controller = controller(context, CarPlayTransport.WIRELESS, MfiTarget.USB_CH341)
-        controller.start()
-        shadowOf(Looper.getMainLooper()).idle()
-        assertTrue(statuses.contains(CarPlayStatus.WaitingForMfi))
-        assertEquals(1, context.receivers.size)
-        assertFalse(context.receivers.values.any { it.hasAction("android.hardware.usb.action.USB_DEVICE_ATTACHED") })
-        controller.close()
-        assertTrue(controller.awaitClosed(2_000))
-        assertEquals(0, context.receivers.size)
-        assertEquals(1, context.unregistered)
-    }
-
-    @Test fun aMissingCh341IsReportedWithWhatAndroidListsOnce() {
-        // #792: after a session the adapter was gone, and the report said only "MFi coprocessor not present".
-        val context = UsbContext(true)
-        val usb = context.getSystemService(UsbManager::class.java)
-        shadowOf(usb).addOrUpdateUsbDevice(usbDevice(0x05ac, 0x12a8, "/dev/bus/usb/001/002"), false)
-        val logs = mutableListOf<String>()
-        val controller = controller(context, CarPlayTransport.WIRELESS, MfiTarget.USB_CH341, logs)
-        controller.start()
-        shadowOf(Looper.getMainLooper()).idle()
-        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(5))
-        assertEquals(listOf("mfi CH341 not listed by Android; USB devices=[05ac:12a8 /dev/bus/usb/001/002]"),
-            logs.filter { it.startsWith("mfi CH341") })
-
-        // The adapter comes back: the next poll names it and asks for access.
-        shadowOf(usb).addOrUpdateUsbDevice(usbDevice(0x1a86, 0x7523, "/dev/bus/usb/001/005"), false)
-        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(3))
-        assertEquals("mfi CH341 listed 1a86:7523 /dev/bus/usb/001/005", logs.filter { it.startsWith("mfi CH341") }.last())
-        assertTrue(statuses.contains(CarPlayStatus.RequestingMfiPermission))
-    }
-
     @Test fun aMissingIphoneIsReportedWithWhatAndroidListsOnce() {
         // #763: the report said only "iPhone USB device not present", whether Android saw the port or not.
         val context = UsbContext(true)
         val usb = context.getSystemService(UsbManager::class.java)
         val logs = mutableListOf<String>()
-        val controller = controller(context, CarPlayTransport.WIRED, MfiTarget.LOCAL, logs)
+        val controller = controller(context, CarPlayTransport.WIRED, logs)
         // Local MFi needs the private identity of a real build, so the attempt starts at the iPhone step.
         ReflectionHelpers.setField(controller, "phase",
             Class.forName("com.shilapi.xcertplay.orchestration.CarPlayController\$Phase").enumConstants
@@ -273,7 +234,7 @@ class CarPlayControllerUsbServiceTest {
         val usb = context.getSystemService(UsbManager::class.java)
         val looper = shadowOf(Looper.getMainLooper())
         val logs = mutableListOf<String>()
-        val controller = controller(context, CarPlayTransport.WIRED, MfiTarget.LOCAL, logs)
+        val controller = controller(context, CarPlayTransport.WIRED, logs)
         ReflectionHelpers.callInstanceMethod<Unit>(controller, "startIphone")
         looper.idleFor(Duration.ofSeconds(19))
         assertEquals(CarPlayStatus.WaitingForIphone, statuses.last())
@@ -299,7 +260,7 @@ class CarPlayControllerUsbServiceTest {
         val context = UsbContext(true)
         val usb = context.getSystemService(UsbManager::class.java)
         val looper = shadowOf(Looper.getMainLooper())
-        val controller = controller(context, CarPlayTransport.WIRED, MfiTarget.LOCAL)
+        val controller = controller(context, CarPlayTransport.WIRED)
         ReflectionHelpers.callInstanceMethod<Unit>(controller, "startIphone")
         looper.idleFor(Duration.ofSeconds(21))
         assertEquals(CarPlayStatus.IphoneNotListed(nonHubDeviceListed = false), statuses.last())
@@ -401,7 +362,7 @@ class CarPlayControllerUsbServiceTest {
     }
 
     private fun waitingForReenumeration(context: Context, logs: MutableList<String>): CarPlayController {
-        val controller = controller(context, CarPlayTransport.WIRED, MfiTarget.LOCAL, logs)
+        val controller = controller(context, CarPlayTransport.WIRED, logs)
         ReflectionHelpers.setField(controller, "phase",
             Class.forName("com.shilapi.xcertplay.orchestration.CarPlayController\$Phase").enumConstants
                 .single { (it as Enum<*>).name == "REENUMERATION" })
@@ -421,9 +382,9 @@ class CarPlayControllerUsbServiceTest {
             }.toTypedArray())
         }
 
-    private fun missingServiceFailsNormally(transport: CarPlayTransport, target: MfiTarget) {
+    private fun missingServiceFailsNormally(transport: CarPlayTransport) {
         val context = UsbContext(false)
-        val controller = controller(context, transport, target)
+        val controller = controller(context, transport)
         controller.start()
         shadowOf(Looper.getMainLooper()).idle()
         val failure = statuses.single() as CarPlayStatus.Failed
@@ -431,11 +392,10 @@ class CarPlayControllerUsbServiceTest {
         assertEquals(0, context.receivers.size)
     }
 
-    private fun controller(context: Context, transport: CarPlayTransport, target: MfiTarget,
+    private fun controller(context: Context, transport: CarPlayTransport,
         logs: MutableList<String>? = null): CarPlayController =
         CarPlayController(context, CarPlayRuntimeConfig(
-            mfiTarget = target, transport = transport,
-            ch341Devices = if (target == MfiTarget.USB_CH341) listOf(UsbDeviceId(0x1a86, 0x7523)) else emptyList(),
+            transport = transport,
             identification = Iap2IdentificationConfig(name = "test", modelIdentifier = "test", manufacturer = "test",
                 serialNumber = "test", firmwareVersion = "1", hardwareVersion = "1", carPlayUsbInterfaceNumber = 3),
         ), AirPlayConfig("test", "test", "", "1", AirPlayDisplayConfig(800, 480)),

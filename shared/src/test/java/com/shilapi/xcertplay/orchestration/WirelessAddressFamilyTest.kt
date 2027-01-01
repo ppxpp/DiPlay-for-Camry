@@ -209,7 +209,7 @@ class WirelessAddressFamilyTest {
     ) {
         private val media = object : AirPlayMediaHandler {}
         val controller = CarPlayController(app,
-            CarPlayRuntimeConfig(mfiTarget = MfiTarget.LOCAL, transport = CarPlayTransport.WIRELESS,
+            CarPlayRuntimeConfig(transport = CarPlayTransport.WIRELESS,
                 identification = Iap2IdentificationConfig(name = "test", modelIdentifier = "test", manufacturer = "test",
                     serialNumber = "test", firmwareVersion = "1", hardwareVersion = "1", carPlayUsbInterfaceNumber = 3)),
             airPlayConfig, AirPlayIdentity.generate(), PairingStore(),

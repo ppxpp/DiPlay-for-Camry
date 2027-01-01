@@ -30,7 +30,7 @@ class VideoResourceListenerRelayTest {
                 mapOf("type" to 130L, "streamID" to 3L)
         }
         val controller = CarPlayController(RuntimeEnvironment.getApplication(),
-            CarPlayRuntimeConfig(mfiTarget = MfiTarget.LOCAL, transport = CarPlayTransport.WIRELESS,
+            CarPlayRuntimeConfig(transport = CarPlayTransport.WIRELESS,
                 identification = Iap2IdentificationConfig(name = "test", modelIdentifier = "test", manufacturer = "test",
                     serialNumber = "test", firmwareVersion = "1", hardwareVersion = "1", carPlayUsbInterfaceNumber = 3)),
             config, AirPlayIdentity.generate(), PairingStore(),

@@ -24,8 +24,7 @@ class CamryMediaControlIntegrationTest {
     @Before fun setup() {
         app.getSharedPreferences("pioneer-media-control", 0).edit().clear().commit()
         PioneerUsbPolicy.setMode(app, "ON")
-        controller = CarPlayController(app, CarPlayRuntimeConfig(mfiTarget = MfiTarget.LOCAL,
-            identification = Iap2IdentificationConfig(name = "test", modelIdentifier = "test", manufacturer = "test",
+        controller = CarPlayController(app, CarPlayRuntimeConfig(identification = Iap2IdentificationConfig(name = "test", modelIdentifier = "test", manufacturer = "test",
                 serialNumber = "test", firmwareVersion = "1", hardwareVersion = "1", carPlayUsbInterfaceNumber = 3)),
             AirPlayConfig("test", "test", "", "1", AirPlayDisplayConfig(800, 480)),
             AirPlayIdentity(ByteArray(32), ByteArray(32), "test"), PairingStore(),

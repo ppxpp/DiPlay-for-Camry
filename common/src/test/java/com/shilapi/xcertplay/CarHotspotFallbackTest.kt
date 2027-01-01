@@ -18,7 +18,6 @@ import com.shilapi.xcertplay.network.WirelessHotspotInfo
 import com.shilapi.xcertplay.orchestration.CarPlayController
 import com.shilapi.xcertplay.orchestration.CarPlayRuntimeConfig
 import com.shilapi.xcertplay.orchestration.CarPlayTransport
-import com.shilapi.xcertplay.orchestration.MfiTarget
 import com.shilapi.xcertplay.orchestration.WirelessHotspotMode
 import com.shilapi.xcertplay.transport.Iap2IdentificationConfig
 import com.shilapi.xcertplay.transport.Iap2WirelessSecurity
@@ -141,7 +140,7 @@ class CarHotspotFallbackTest {
     }
 
     private fun controller(mode: WirelessHotspotMode = WirelessHotspotMode.MANUAL): CarPlayController = CarPlayController(app,
-        CarPlayRuntimeConfig(mfiTarget = MfiTarget.LOCAL, transport = CarPlayTransport.WIRELESS,
+        CarPlayRuntimeConfig(transport = CarPlayTransport.WIRELESS,
             wirelessHotspotMode = mode, manualHotspotSsid = "Car hotspot",
             existingWifiSsid = "Pocket", existingWifiPassphrase = "pocket-password",
             manualHotspotPassphrase = "12345678", identification = Iap2IdentificationConfig(

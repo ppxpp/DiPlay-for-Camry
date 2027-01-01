@@ -11,7 +11,6 @@ import com.shilapi.xcertplay.airplay.AirPlayIdentity
 import com.shilapi.xcertplay.media.AndroidMediaSink
 import com.shilapi.xcertplay.media.CarPlayNowPlaying
 import com.shilapi.xcertplay.orchestration.CarPlayController
-import com.shilapi.xcertplay.orchestration.MfiTarget
 import java.nio.ByteBuffer
 import java.time.Duration
 import java.util.concurrent.CountDownLatch
@@ -43,7 +42,7 @@ import org.robolectric.shadows.ShadowMediaCodec
  * sessions are being torn down.
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [30])
+@Config(sdk = [30], shadows = [ShadowDiPlayBootstrap::class])
 @LooperMode(LooperMode.Mode.PAUSED)
 class SmoothVideoHostLifecycleTest {
     private lateinit var activity: CarPlayHostActivity
@@ -58,7 +57,6 @@ class SmoothVideoHostLifecycleTest {
         CarPlayBackgroundSession.clear()
         activity = Robolectric.buildActivity(CarPlayHostActivity::class.java).get()
         AirPlayPersistence.saveAdaptPipResolution(activity, false)
-        AirPlayPersistence.saveMfiTarget(activity, MfiTarget.USB_CH341)
         // Host startup without vendor-service workers or real transports.
         controllerConstruction = mockConstruction(CarPlayController::class.java) { controller, _ ->
             org.mockito.Mockito.`when`(controller.nowPlayingSnapshot()).thenReturn(CarPlayNowPlaying())
@@ -348,7 +346,6 @@ class SmoothVideoHostLifecycleTest {
 
     private fun allowStartup(target: CarPlayHostActivity = activity) {
         setField(target, "airPlayIdentity", AirPlayIdentity.generate())
-        setField(target, "mfiTarget", MfiTarget.LOCAL)
         setField(target, "vpnReady", true)
         setField(target, "microphonePermissionResolved", true)
     }

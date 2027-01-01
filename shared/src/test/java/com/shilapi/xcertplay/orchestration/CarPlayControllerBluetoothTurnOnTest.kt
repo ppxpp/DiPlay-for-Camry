@@ -110,8 +110,7 @@ class CarPlayControllerBluetoothTurnOnTest {
 
     /** Runs one wireless start on this thread, up to the first step that fails. */
     private fun startWireless() {
-        controller = CarPlayController(noWifiDirect, CarPlayRuntimeConfig(mfiTarget = MfiTarget.LOCAL,
-            transport = CarPlayTransport.WIRELESS, wirelessHotspotMode = WirelessHotspotMode.WIFI_P2P,
+        controller = CarPlayController(noWifiDirect, CarPlayRuntimeConfig(transport = CarPlayTransport.WIRELESS, wirelessHotspotMode = WirelessHotspotMode.WIFI_P2P,
             identification = Iap2IdentificationConfig(name = "test", modelIdentifier = "test", manufacturer = "test",
                 serialNumber = "test", firmwareVersion = "1", hardwareVersion = "1", carPlayUsbInterfaceNumber = 3)),
             AirPlayConfig("test", "test", "", "1", AirPlayDisplayConfig(800, 480)),

@@ -44,8 +44,6 @@ import com.shilapi.xcertplay.hud.CarMusicLinkDrop
 import com.shilapi.xcertplay.hud.BydNavigationOutputs
 import com.shilapi.xcertplay.iap2.session.Iap2Session
 import com.shilapi.xcertplay.mfi.Iap2MfiAuthenticationClient
-import com.shilapi.xcertplay.mfi.MfiAuthenticationClient
-import com.shilapi.xcertplay.mfi.RemoteMfiAuthenticationClient
 import com.shilapi.xcertplay.mfi.LocalMfiAuthenticationClient
 import com.shilapi.xcertplay.network.CarPlayBonjour
 import com.shilapi.xcertplay.network.diagnosticSummary
@@ -74,10 +72,6 @@ import com.shilapi.xcertplay.transport.BluetoothAdapterProof
 import com.shilapi.xcertplay.transport.BluetoothLinkCheck
 import com.shilapi.xcertplay.transport.BluetoothRadioCheck
 import com.shilapi.xcertplay.transport.BluetoothRfcommDuplexStream
-import com.shilapi.xcertplay.transport.Ch341DeviceMatcher
-import com.shilapi.xcertplay.transport.Ch341I2cTransport
-import com.shilapi.xcertplay.transport.Ch341UsbHost
-import com.shilapi.xcertplay.transport.Ch341UsbSession
 import com.shilapi.xcertplay.transport.Iap2IdentificationConfig
 import com.shilapi.xcertplay.transport.Iap2LocationProvider
 import com.shilapi.xcertplay.transport.Iap2UsbMuxHost
@@ -92,14 +86,11 @@ import com.shilapi.xcertplay.transport.Iap2WirelessControlTerminal
 import com.shilapi.xcertplay.transport.Iap2WirelessIdentification
 import com.shilapi.xcertplay.transport.Iap2WirelessLinkRole
 import com.shilapi.xcertplay.transport.forWirelessLink
-import com.shilapi.xcertplay.transport.I2cTransport
-import com.shilapi.xcertplay.transport.I2cTransportException
 import com.shilapi.xcertplay.transport.IphoneCarPlayConfiguration
 import com.shilapi.xcertplay.transport.IphoneUsbAdbGrant
 import com.shilapi.xcertplay.transport.IphoneUsbException
 import com.shilapi.xcertplay.transport.IphoneUsbHost
 import com.shilapi.xcertplay.transport.IphoneUsbMatcher
-import com.shilapi.xcertplay.transport.LinuxI2cTransport
 import com.shilapi.xcertplay.transport.LockdownCarKitClient
 import com.shilapi.xcertplay.transport.LockdownPairingClient
 import com.shilapi.xcertplay.transport.LockdownPairRecord
@@ -128,10 +119,7 @@ import com.shilapi.xcertplay.orchestration.progress.status
 
 sealed class CarPlayStatus {
     data object DiscoveringMfi : CarPlayStatus()
-    data object WaitingForMfi : CarPlayStatus()
-    data object RequestingMfiPermission : CarPlayStatus()
     data object MfiReady : CarPlayStatus()
-    data object WaitingForSystemBoot : CarPlayStatus()
     data object StartingHotspot : CarPlayStatus()
     data class HotspotReady(
         val ssid: String,
@@ -272,6 +260,11 @@ class CarPlayController(
         wirelessHotspotMode == WirelessHotspotMode.PIONEER_VEHICLE
     @Volatile private var pioneerHotspotPrewarm: com.shilapi.xcertplay.vehicle.adapters.pioneer.wireless.PioneerVehicleHotspot? = null
     @Volatile private var pioneerWirelessConnection: com.shilapi.xcertplay.vehicle.adapters.pioneer.wireless.PioneerVehicleWireless.Connection? = null
+    private data class PioneerBluetoothLink(
+        val connection: com.shilapi.xcertplay.vehicle.adapters.pioneer.wireless.PioneerVehicleWireless.Connection,
+        val channel: Iap2Session,
+        val client: Iap2WirelessControlClient,
+    )
     private data class PioneerBluetoothBootstrap(
         val connection: com.shilapi.xcertplay.vehicle.adapters.pioneer.wireless.PioneerVehicleWireless.Connection,
         val channel: Iap2Session,
@@ -284,15 +277,6 @@ class CarPlayController(
     @Volatile private var pioneerWirelessAdaptation: com.shilapi.xcertplay.pioneer.PioneerWiredSession.Session? = null
     @Volatile private var pioneerWirelessCancelled = AtomicBoolean(false)
     private val pioneerBluetoothWaiting=AtomicBoolean(false)
-    private fun completeWirelessBootTask(generation: Int) {
-        if (pioneerVehicleWireless && !isStaleWirelessRun(generation)) {
-            connectionProgress?.task(
-                com.shilapi.xcertplay.orchestration.progress.ConnectionTask.SYSTEM_BOOT,
-                com.shilapi.xcertplay.orchestration.progress.ConnectionTaskState.COMPLETE,
-            )
-        }
-    }
-
     private fun vehicleWirelessStep(step: ConnectionStep, generation: Int) {
         if (pioneerVehicleWireless && !isStaleWirelessRun(generation)) {
             val progress=connectionProgress
@@ -341,12 +325,10 @@ class CarPlayController(
     private val usbAdbGrantAttempts = mutableSetOf<String>()
     private val pendingUsbAdbGrants = mutableSetOf<String>()
     private var lastReportedStatus: CarPlayStatus? = null
-    private var mfiResetLogged = false
 
     @Volatile private var closed = false
     @Volatile private var preserveWirelessApOnRestart = false
     @Volatile private var phase = Phase.IDLE
-    @Volatile private var ch341Host: Ch341UsbHost? = null
     @Volatile private var mfiSession: MfiSession? = null
     @Volatile private var mux: Iap2UsbMuxHost? = null
     @Volatile private var csm: Iap2Session? = null
@@ -451,8 +433,6 @@ class CarPlayController(
     // Over this controller's life, so a cable that keeps dropping shows as a count (#1216).
     private val usbIphoneAttaches = AtomicInteger()
     private val usbIphoneDetaches = AtomicInteger()
-    private var ch341PermissionCloseable: Closeable? = null
-    private var lastCh341Listing: String? = null
     private var lastIphoneListing: String? = null
     private var iphoneWaitStartedAt: Long? = null
     private var vpnLatch = CountDownLatch(1)
@@ -827,7 +807,7 @@ class CarPlayController(
         if(pioneerVehicleWireless && com.shilapi.xcertplay.vehicle.adapters.pioneer.wireless.PioneerVehicleWireless.supported() &&
             !java.io.File(appContext.filesDir,"pioneer-hotspot-prewarm.disabled").exists()) {
             val prepared=com.shilapi.xcertplay.vehicle.adapters.pioneer.wireless.PioneerVehicleHotspot(
-                appContext,{ closed },::connectionDiagnostic, config.reconcileCamryBootHotspot)
+                appContext,{ closed },::connectionDiagnostic)
             prepared.bindTiming(hotspotTimingObserver())
             val accepted=synchronized(wirelessResourceLock) {
                 if(closed) false else { pioneerHotspotPrewarm=prepared;true }
@@ -1455,30 +1435,9 @@ class CarPlayController(
         availabilityPollGeneration.incrementAndGet()
         phase = Phase.MFI
         onStatus(CarPlayStatus.DiscoveringMfi)
+        // MFi is only the local offline certificate: no CH341 / I2C / remote provider and no USB permission.
         val offlineDirectory = java.io.File(appContext.noBackupFilesDir, LocalMfiAuthenticationClient.DIRECTORY)
-        when (config.mfiTarget) {
-            MfiTarget.LOCAL -> openLocalMfi(offlineDirectory)
-            MfiTarget.USB_CH341 -> {
-                debugLog("mfi discovery backend=CH341 devices=${config.ch341Devices}")
-                val host = ch341Host ?: Ch341UsbHost(
-                    appContext,
-                    requireUsbManager(),
-                    Ch341DeviceMatcher(config.ch341Devices),
-                ).also {
-                    ch341Host = it
-                    ch341PermissionCloseable = it.registerPermissionReceiver(::onCh341Permission)
-                }
-                checkCh341Mfi(host)
-            }
-            MfiTarget.I2C -> {
-                debugLog("mfi discovery backend=Linux I2C path=${config.linuxI2cPath}")
-                openLinuxMfi()
-            }
-            MfiTarget.REMOTE -> {
-                debugLog("mfi discovery backend=Remote server=${config.remoteMfiServer.orEmpty()}")
-                openRemoteMfi()
-            }
-        }
+        openLocalMfi(offlineDirectory)
     }
 
     private fun openLocalMfi(directory: java.io.File) {
@@ -1501,288 +1460,22 @@ class CarPlayController(
         }
     }
 
-    private fun openRemoteMfi() {
-        executor.execute {
-            try {
-                val client = RemoteMfiAuthenticationClient(
-                    serverAddress = checkNotNull(config.remoteMfiServer),
-                    token = config.remoteMfiToken,
-                )
-                client.reset()
-                val protocolMajor = client.protocolMajor()
-                if (closed || phase != Phase.MFI) return@execute
-                mfiSession = MfiSession(client, null)
-                debugLog(
-                    "mfi remote service ready server=${config.remoteMfiServer} " +
-                        "protocolMajor=$protocolMajor",
-                )
-                onStatus(CarPlayStatus.MfiReady)
-                startPhone()
-            } catch (error: Throwable) {
-                fail(error)
-            }
-        }
-    }
-
-    private fun checkCh341Mfi(host: Ch341UsbHost) {
-        if (closed || phase != Phase.MFI) return
-        val device = host.discover().firstOrNull()
-        if (device == null) {
-            reportCh341Missing(host)
-            waitForMfi()
-        } else {
-            debugLog("mfi CH341 listed ${Ch341UsbHost.describe(device)}")
-            availabilityPollGeneration.incrementAndGet()
-            requestCh341Permission(device)
-        }
-    }
-
-    // "MFi coprocessor not present" said only that no configured CH341 was listed. What Android does list shows
-    // whether the adapter left the bus or came back under another identity after a session (#792). Each poll
-    // reports only a change.
-    private fun reportCh341Missing(host: Ch341UsbHost) {
-        val listed = runCatching { host.listedDevices().joinToString(", ") }.getOrElse { "unavailable" }
-        if (listed == lastCh341Listing) return
-        lastCh341Listing = listed
-        debugLog("mfi CH341 not listed by Android; USB devices=[$listed]")
-    }
-
-    private fun openLinuxMfi() {
-        executor.execute {
-            try {
-                val transport = LinuxI2cTransport.open(config.linuxI2cPath!!)
-                try {
-                    mfiSession = MfiSession(MfiRuntime.scan(transport), transport)
-                    debugLog("mfi Linux I2C coprocessor ready path=${config.linuxI2cPath}")
-                    onStatus(CarPlayStatus.MfiReady)
-                    startPhone()
-                } catch (error: Throwable) {
-                    transport.close()
-                    throw error
-                }
-            } catch (error: MfiCoprocessorNotFoundException) {
-                debugLog("mfi Linux discovery failed: ${error.message}")
-                waitForMfi()
-            } catch (error: Throwable) {
-                fail(error)
-            }
-        }
-    }
-
-    private fun requestCh341Permission(device: UsbDevice) {
-        try {
-            when (val request = ch341Host!!.requestPermission(device)) {
-                is Ch341UsbHost.PermissionRequest.AlreadyGranted -> {
-                    permissionGrant.set(false)
-                    onCh341Permission(Ch341UsbHost.PermissionResult.Granted(request.device))
-                }
-                is Ch341UsbHost.PermissionRequest.Requested -> {
-                    permissionGrant.set(false)
-                    onStatus(CarPlayStatus.RequestingMfiPermission)
-                    pollCh341Permission(device)
-                }
-            }
-        } catch (error: Throwable) {
-            fail(error)
-        }
-    }
-
-    private fun onCh341Permission(result: Ch341UsbHost.PermissionResult) {
-        if (closed || phase != Phase.MFI) return
-        when (result) {
-            is Ch341UsbHost.PermissionResult.Granted -> {
-                // The system broadcast and CarUsbHandler's direct grant can both observe success.
-                if (!permissionGrant.compareAndSet(false, true)) return
-                permissionPollGeneration++
-                openCh341(result.device)
-            }
-            is Ch341UsbHost.PermissionResult.Denied -> {
-                permissionGrant.set(true)
-                onStatus(CarPlayStatus.Failed("CH341 USB permission was denied"))
-            }
-        }
-    }
-
-    /** Some car systems grant USB access through CarUsbHandler without delivering a broadcast. */
-    private fun pollCh341Permission(device: UsbDevice) {
-        val generation = ++permissionPollGeneration
-        val deadlineNanos = System.nanoTime() + PERMISSION_POLL_TIMEOUT_MILLIS * 1_000_000L
-        val check = object : Runnable {
-            override fun run() {
-                if (closed || phase != Phase.MFI || generation != permissionPollGeneration) return
-                if (requireUsbManager().hasPermission(device)) {
-                    onCh341Permission(Ch341UsbHost.PermissionResult.Granted(device))
-                    return
-                }
-                if (System.nanoTime() >= deadlineNanos) {
-                    if (permissionGrant.compareAndSet(false, true)) {
-                        onStatus(
-                            CarPlayStatus.Failed(
-                                "MFi USB permission was not granted; reconnect the CH341 to retry",
-                            ),
-                        )
-                    }
-                    return
-                }
-                mainHandler.postDelayed(this, PERMISSION_POLL_INTERVAL_MILLIS)
-            }
-        }
-        mainHandler.postDelayed(check, PERMISSION_POLL_INTERVAL_MILLIS)
-    }
-
-    private fun openCh341(device: UsbDevice) {
-        ch341Host!!.openAsync(device, executor) { result ->
-            when (result) {
-                is Ch341UsbHost.OpenResult.Connected -> {
-                    val session: Ch341UsbSession = result.session
-                    if (closed || phase != Phase.MFI) {
-                        session.close()
-                        return@openAsync
-                    }
-                    try {
-                        val transport = Ch341I2cTransport(session)
-                        config.ch341MfiResetGpio?.let { gpio ->
-                            transport.pulseActiveLowReset(gpio)
-                            if (!mfiResetLogged) {
-                                mfiResetLogged = true
-                                debugLog("mfi reset pulse gpio=D$gpio mode=low/high-z")
-                            }
-                        }
-                        val client = MfiRuntime.scan(transport)
-                        val probes = mfiCandidateAddresses
-                            .associateWith { address -> probeMfiCandidate(transport, address) }
-                        for ((address, probe) in probes) {
-                            debugLog("mfi probe address=0x${address.toString(16)} ${probe.describe()}")
-                        }
-                        val selected = preferCertificateBearingAddress(client, transport, probes)
-                        debugLog(
-                            "mfi coprocessor address=0x${selected.address7Bit.toString(16)} " +
-                                "protocolMajor=${selected.protocolMajor()}",
-                        )
-                        mfiSession = MfiSession(selected, session)
-                        debugLog("mfi CH341 session ready")
-                        onStatus(CarPlayStatus.MfiReady)
-                        startPhone()
-                    } catch (error: MfiCoprocessorNotFoundException) {
-                        debugLog("mfi CH341 discovery failed: ${error.message}")
-                        Log.w(IphoneCarPlayConfiguration.TAG, error.message ?: "MFi discovery failed")
-                        session.close()
-                        waitForMfi()
-                    } catch (error: Throwable) {
-                        session.close()
-                        fail(error)
-                    }
-                }
-                is Ch341UsbHost.OpenResult.Failed -> when (result.error) {
-                    is I2cTransportException.DeviceUnavailable -> waitForMfi()
-                    else -> fail(result.error)
-                }
-            }
-        }
-    }
-
-    private val mfiCandidateAddresses = listOf(0x10, 0x11)
-    private val maxMfiCertificateBytes = 1280
-
-    private data class MfiCandidateProbe(
-        val deviceVersion: Int?,
-        val firmwareVersion: Int?,
-        val protocolMajor: Int?,
-        val accessoryCertificateLength: Int?,
-        val appleCertificateLength: Int?,
-        val failure: String?,
-    ) {
-        val hasAccessoryCertificate: Boolean
-            get() = (accessoryCertificateLength ?: 0) in 1..1280
-
-        fun describe(): String {
-            if (failure != null) return failure
-            return "deviceVersion=" + hex(deviceVersion) +
-                " firmwareVersion=" + hex(firmwareVersion) +
-                " protocolMajor=" + hex(protocolMajor) +
-                " accessoryCertificateLength=" + accessoryCertificateLength +
-                " appleCertificateLength=" + appleCertificateLength
-        }
-
-        private fun hex(value: Int?): String =
-            if (value == null) "?" else "0x" + value.toString(16).padStart(2, '0')
-    }
-
-    private fun probeMfiCandidate(transport: I2cTransport, address7Bit: Int): MfiCandidateProbe = try {
-        MfiCandidateProbe(
-            deviceVersion = readMfiRegister(transport, address7Bit, 0x00, 1),
-            firmwareVersion = readMfiRegister(transport, address7Bit, 0x01, 1),
-            protocolMajor = readMfiRegister(transport, address7Bit, 0x02, 1),
-            accessoryCertificateLength = readMfiRegister(transport, address7Bit, 0x30, 2),
-            appleCertificateLength = readMfiRegister(transport, address7Bit, 0x50, 2),
-            failure = null,
-        )
-    } catch (error: Throwable) {
-        MfiCandidateProbe(
-            deviceVersion = null,
-            firmwareVersion = null,
-            protocolMajor = null,
-            accessoryCertificateLength = null,
-            appleCertificateLength = null,
-            failure = "failed: " + error.javaClass.simpleName + ": " + error.message,
-        )
-    }
-
-    private fun readMfiRegister(
-        transport: I2cTransport,
-        address7Bit: Int,
-        register: Int,
-        length: Int,
-    ): Int {
-        transport.transaction(address7Bit, byteArrayOf(register.toByte()), 0)
-        var value = 0
-        for (byte in transport.transaction(address7Bit, ByteArray(0), length)) {
-            value = (value shl 8) or (byte.toInt() and 0xff)
-        }
-        return value
-    }
-
-    private fun preferCertificateBearingAddress(
-        client: MfiAuthenticationClient,
-        transport: I2cTransport,
-        probes: Map<Int, MfiCandidateProbe>,
-    ): MfiAuthenticationClient {
-        if (probes[client.address7Bit]?.hasAccessoryCertificate == true) return client
-        val alternative = probes.entries.firstOrNull { (address, probe) ->
-            address != client.address7Bit && probe.hasAccessoryCertificate
-        } ?: return client
-        debugLog(
-            "mfi address override: 0x" + client.address7Bit.toString(16) +
-                " has no accessory certificate; using 0x" + alternative.key.toString(16),
-        )
-        return MfiAuthenticationClient(transport, alternative.key)
-    }
-
-    private fun waitForMfi() {
-        if (closed || phase != Phase.MFI) return
-        onStatus(CarPlayStatus.WaitingForMfi)
-        scheduleAvailabilityPoll(Phase.MFI) {
-            when (config.mfiTarget) {
-                MfiTarget.USB_CH341 -> ch341Host?.let(::checkCh341Mfi)
-                MfiTarget.I2C -> openLinuxMfi()
-                MfiTarget.REMOTE, MfiTarget.LOCAL -> Unit
-            }
-        }
-    }
-
     private fun startPhone() {
+        // Location is a side service: never put it on the wireless/transport critical path.
         if (config.locationReportingEnabled) {
-            val started = try {
-                locationProvider?.start() == true
-            } catch (error: Throwable) {
-                Log.w(
-                    IphoneCarPlayConfiguration.TAG,
-                    "Could not prewarm the Android location provider",
-                    error,
-                )
-                false
-            }
-            debugLog("location provider prewarmed=$started")
+            Thread({
+                val started = try {
+                    locationProvider?.start() == true
+                } catch (error: Throwable) {
+                    Log.w(
+                        IphoneCarPlayConfiguration.TAG,
+                        "Could not prewarm the Android location provider",
+                        error,
+                    )
+                    false
+                }
+                debugLog("location provider prewarmed=$started")
+            }, "carplay-location-start").apply { isDaemon = true; start() }
         }
         if (config.transport == CarPlayTransport.WIRELESS) {
             startWireless()
@@ -1826,56 +1519,8 @@ class CarPlayController(
         }
     }
 
-    private fun awaitBootCompletedIfNeeded(generation: Int) {
-        if (!config.waitForBootCompleted) return
-        val started = SystemClock.elapsedRealtime()
-        val timeoutMillis = 90_000L
-        debugLog("CAMRY_WIRELESS phase=BOOT_COMPLETED_GATE_ENTER monoMs=$started")
-        while (true) {
-            if (isStaleWirelessRun(generation) || closed) {
-                throw java.io.InterruptedIOException("Wireless boot gate cancelled")
-            }
-            when (bootCompletedState()) {
-                null -> {
-                    // Some vendor builds hide SystemProperties. Waiting the full timeout there only delays
-                    // every connection without adding information.
-                    debugLog("CAMRY_WIRELESS phase=BOOT_COMPLETED_GATE_SKIPPED reason=property_unreadable")
-                    return
-                }
-                true -> {
-                    debugLog("CAMRY_WIRELESS phase=BOOT_COMPLETED_GATE_READY waitMs=${SystemClock.elapsedRealtime() - started}")
-                    return
-                }
-                false -> Unit
-            }
-            if (SystemClock.elapsedRealtime() - started >= timeoutMillis) {
-                wirelessEvidence(generation, "BOOT_COMPLETED_TIMEOUT")
-                throw WirelessStartupException(
-                    WirelessStartupFailure.BOOT_COMPLETED_TIMEOUT,
-                    "System boot did not complete before the wireless connection deadline",
-                    timeoutMillis,
-                )
-            }
-            SystemClock.sleep(100)
-        }
-    }
-
-    /** Null means the vendor Android build does not expose SystemProperties, so the gate is skipped. */
-    private fun bootCompletedState(): Boolean? = runCatching {
-        val bootCompleted = systemProperty("sys.boot_completed") ?: return@runCatching null
-        if (bootCompleted != "1") return@runCatching false
-        val bootAnimation = systemProperty("init.svc.bootanim")
-        bootAnimation.isNullOrEmpty() || bootAnimation == "stopped"
-    }.getOrNull()
-
-    private fun systemProperty(name: String): String? = runCatching {
-        Class.forName("android.os.SystemProperties")
-            .getMethod("get", String::class.java)
-            .invoke(null, name) as? String
-    }.getOrNull()
-
     private fun runWireless(generation: Int) {
-        var serialPioneerBluetooth: PioneerBluetoothBootstrap? = null
+        var serialPioneerBluetooth: PioneerBluetoothLink? = null
         val modules = WirelessModuleCoordinator(
             isCancelled = { isStaleWirelessRun(generation) || pioneerWirelessCancelled.get() },
             log = ::debugLog,
@@ -1897,16 +1542,15 @@ class CarPlayController(
                     if (isStaleWirelessRun(generation)) return
                     pioneerWirelessCancelled = AtomicBoolean(false)
                 }
-                onStatus(CarPlayStatus.WaitingForSystemBoot, generation)
-                awaitBootCompletedIfNeeded(generation)
-                completeWirelessBootTask(generation)
                 wirelessEvidence(generation, "CONNECTION_FLOW_STARTED")
                 val rootStartedAt = SystemClock.elapsedRealtime()
+                // Service binding is asynchronous and independent of the root handshake. Start it
+                // first so both finish in parallel; the listener attach waits for the service later.
+                bindVpn()
                 modules.ensure(WirelessModule.ROOT, maxAttempts = 1) {
                     com.shilapi.xcertplay.pioneer.PioneerRootSession.ready(appContext) {
                         !isStaleWirelessRun(generation)
                     }
-                    bindVpn()
                 }
                 connectionDiagnostic("WIRELESS_SEGMENT name=root_ready durMs=${SystemClock.elapsedRealtime() - rootStartedAt}")
             }
@@ -1988,12 +1632,11 @@ class CarPlayController(
                     pausedByDiPlay = BydBluetoothSuspend.isSuspendedByUs(appContext),
                 )?.let { throw BluetoothRadioCheck.failure(it) }
             }
-            // The Bluetooth bootstrap does not need the hotspot yet: run it in parallel
-            // with the vehicle AP start, then hand the SSID over through the latch.
-            val bluetoothSsidLatch = CountDownLatch(1)
-            val bluetoothSsid = AtomicReference<String>()
+            // RFCOMM + iAP2 CSM readiness does not need the hotspot SSID. Run it beside the
+            // vehicle AP start; authentication waits for the SSID but then overlaps the listener
+            // and Bonjour setup below.
             val bluetoothError = AtomicReference<Throwable?>()
-            val bluetoothResult = AtomicReference<PioneerBluetoothBootstrap?>()
+            val bluetoothResult = AtomicReference<PioneerBluetoothLink?>()
             val bluetoothThread = if (pioneerVehicleWireless) Thread({
                 try {
                     bluetoothResult.set(
@@ -2005,20 +1648,7 @@ class CarPlayController(
                             shouldRetry = { it.isRetryableWirelessFailure() },
                         ) {
                             awaitPioneerBluetooth(generation, pioneerWirelessCancelled)
-                            rebuildPioneerBluetoothBootstrap(
-                                generation,
-                                ssid = {
-                                    val ssidDeadline = SystemClock.elapsedRealtime() + 150_000
-                                    while (!bluetoothSsidLatch.await(200, TimeUnit.MILLISECONDS)) {
-                                        if (pioneerWirelessCancelled.get() ||
-                                            SystemClock.elapsedRealtime() >= ssidDeadline) break
-                                    }
-                                    bluetoothSsid.get()
-                                        ?: throw IOException("Hotspot failed before Bluetooth identification")
-                                },
-                                previous = null,
-                                cancelled = pioneerWirelessCancelled,
-                            )
+                            openPioneerBluetoothLink(generation, pioneerWirelessCancelled)
                         },
                     )
                 } catch (failure: Throwable) {
@@ -2039,19 +1669,13 @@ class CarPlayController(
                     startWirelessHotspot(generation)
                 }
             } catch (failure: Throwable) {
-                // Release the parallel Bluetooth thread even when the AP never comes up; with no SSID
-                // it fails fast instead of waiting out the full latch timeout.
-                bluetoothSsidLatch.countDown()
                 throw failure
             }
-            bluetoothSsid.set(hotspotInfo.ssid)
-            bluetoothSsidLatch.countDown()
             if (pioneerVehicleWireless) {
                 wirelessEvidence(generation, "HOTSPOT_READY")
             }
             if (isStaleWirelessRun(generation)) {
                 pioneerWirelessCancelled.set(true)
-                bluetoothSsidLatch.countDown()
                 bluetoothThread?.join(5_000)
                 return
             }
@@ -2069,6 +1693,25 @@ class CarPlayController(
                     throw IOException("Bluetooth bootstrap did not finish within 180s")
                 }
                 serialPioneerBluetooth = bluetoothResult.get()
+            }
+            // From here authentication overlaps address recovery, listener attach and Bonjour.
+            val bluetoothAuthResult = AtomicReference<PioneerBluetoothBootstrap?>()
+            val bluetoothAuthError = AtomicReference<Throwable?>()
+            val bluetoothAuthThread = serialPioneerBluetooth?.let { link ->
+                Thread({
+                    try {
+                        bluetoothAuthResult.set(
+                            authenticatePioneerBluetoothLink(
+                                link,
+                                hotspotInfo.ssid,
+                                generation,
+                                pioneerWirelessCancelled,
+                            ),
+                        )
+                    } catch (failure: Throwable) {
+                        bluetoothAuthError.set(failure)
+                    }
+                }, "pioneer-bluetooth-auth").apply { isDaemon = true; start() }
             }
             pauseWifiScans(hotspotInfo.backend)
             val startedHotspot = hotspot
@@ -2183,7 +1826,6 @@ class CarPlayController(
             var servedAddresses: List<InetAddress> = listOf(hostAddress)
             synchronized(wirelessResourceLock) {
                 if (isStaleWirelessRun(generation)) return
-                startedHotspot?.validateReadyLight()
                 when (
                     val result = service.attachWireless(
                         bindAddress = hostAddress,
@@ -2250,9 +1892,6 @@ class CarPlayController(
             synchronized(wirelessResourceLock) {
                 if (isStaleWirelessRun(generation)) return
                 bonjour = bonjourClient
-                val validateStarted = System.nanoTime()
-                startedHotspot?.validateReadyLight()
-                connectionDiagnostic("hotspot validateReady elapsedMs=${elapsedMillis(validateStarted)}")
                 val bonjourStarted = System.nanoTime()
                 bonjourClient.start()
                 connectionDiagnostic("bonjour start elapsedMs=${elapsedMillis(bonjourStarted)}")
@@ -2265,8 +1904,8 @@ class CarPlayController(
                 return
             }
 
-            val preparedBluetooth = serialPioneerBluetooth
-            val vehicleConnection = preparedBluetooth?.connection
+            val preparedLink = serialPioneerBluetooth
+            val vehicleConnection = preparedLink?.connection
             check(vehicleConnection == null || hostBluetoothMac.equals(vehicleConnection.bluetoothAddress, ignoreCase = true)) {
                 "Vehicle Bluetooth identity changed during receiver preparation"
             }
@@ -2329,7 +1968,7 @@ class CarPlayController(
                 }
                 stream
             }
-            val channel = preparedBluetooth?.channel ?: Iap2Session.openWireless(
+            val channel = preparedLink?.channel ?: Iap2Session.openWireless(
                 stream,
                 traceContext = "wireless-rfcomm",
                 onTrace = ::debugLog,
@@ -2344,7 +1983,7 @@ class CarPlayController(
                 csm = channel
             }
             debugLog("wireless iAP2 CSM channel opened over RFCOMM")
-            if(pioneerVehicleWireless && preparedBluetooth==null) {
+            if(pioneerVehicleWireless && preparedLink==null) {
                 check(channel.awaitReady(15_000)) { "Vehicle Bluetooth iAP2 link did not become ready" }
                 vehicleWirelessStep(ConnectionStep.DEVICE,generation)
             }
@@ -2352,7 +1991,7 @@ class CarPlayController(
                 return
             }
             val wirelessIdentification = Iap2WirelessIdentification(hostBluetoothMac, hotspotInfo.ssid)
-            val bootstrapIdentification = preparedBluetooth?.identification ?: config.identification.forWirelessLink(
+            val bootstrapIdentification = config.identification.forWirelessLink(
                 Iap2WirelessLinkRole.BLUETOOTH_BOOTSTRAP,
                 wirelessIdentification,
             )
@@ -2385,13 +2024,22 @@ class CarPlayController(
                     "port=${endpoint.airPlayPort} channel=${endpoint.channel} security=${endpoint.security}",
             )
             media.setIapTunnelHandler(::startWirelessTunnelControl)
+            // Authentication has run beside attachWireless/Bonjour; join once before the control
+            // loop, which is the first step that actually sends StartSession.
+            if (bluetoothAuthThread != null) {
+                bluetoothAuthThread.join(60_000)
+                bluetoothAuthError.get()?.let { throw it }
+                if (bluetoothAuthThread.isAlive) {
+                    throw IOException("Pioneer Bluetooth authentication did not finish within 60s")
+                }
+            }
+            val preparedBluetooth = bluetoothAuthResult.get()
 
             onStatus(CarPlayStatus.RunningWireless)
             debugLog(
                 "wireless Bluetooth iAP2 bootstrap starting " +
                     "location=false vehicleStatus=false",
             )
-            startedHotspot?.validateReadyLight()
             var activePreparedBluetooth = preparedBluetooth
             var controlClient = activePreparedBluetooth?.client ?: Iap2WirelessControlClient(
                 session = channel,
@@ -2426,7 +2074,6 @@ class CarPlayController(
                 controlClient = rebuilt.client
                 modules.markReady(WirelessModule.BLUETOOTH)
                 watchdog.rearmForRetry()
-                startedHotspot?.validateReady()
                 onStatus(CarPlayStatus.ConnectingBluetooth, generation)
                 return true
             }
@@ -2626,6 +2273,15 @@ class CarPlayController(
         cancelled: AtomicBoolean,
         resolveSsid: () -> String,
     ): PioneerBluetoothBootstrap {
+        val link = openPioneerBluetoothLink(generation, cancelled)
+        return authenticatePioneerBluetoothLink(link, resolveSsid(), generation, cancelled)
+    }
+
+    /** RFCOMM connect + iAP2 CSM ready. Does not need the hotspot SSID, so it runs beside AP start. */
+    private fun openPioneerBluetoothLink(
+        generation: Int,
+        cancelled: AtomicBoolean,
+    ): PioneerBluetoothLink {
         val started=System.nanoTime()
         var connection: com.shilapi.xcertplay.vehicle.adapters.pioneer.wireless.PioneerVehicleWireless.Connection?=null
         var channel: Iap2Session?=null
@@ -2654,22 +2310,11 @@ class CarPlayController(
             if(!accepted) throw java.io.InterruptedIOException("Parallel iAP2 session cancelled")
             check(opened.awaitReady(15_000)) { "Vehicle Bluetooth iAP2 link did not become ready" }
             vehicleWirelessStep(ConnectionStep.DEVICE,generation)
-            val ssid = resolveSsid()
-            val identification=config.identification.forWirelessLink(Iap2WirelessLinkRole.BLUETOOTH_BOOTSTRAP,
-                Iap2WirelessIdentification(currentConnection.bluetoothAddress,ssid))
             val mfi=mfiSession?.client ?: throw IOException("MFi provider unavailable")
             val client=Iap2WirelessControlClient(opened,Iap2MfiAuthenticationClient(mfi))
-            connectionProgress?.task(com.shilapi.xcertplay.orchestration.progress.ConnectionTask.AUTHENTICATE,
-                com.shilapi.xcertplay.orchestration.progress.ConnectionTaskState.RUNNING)
-            val authentication=client.authenticate(identification,onProgress={ debugLog("parallel Bluetooth $it") })
-            if(isStaleWirelessRun(generation) || cancelled.get()) throw java.io.InterruptedIOException("Parallel authentication cancelled")
-            vehicleWirelessStep(ConnectionStep.CONTROL,generation)
-            wirelessEvidence(generation, "BT_AUTH_READY")
-            debugLog("parallel Bluetooth authenticated elapsedMs=${elapsedMillis(started)}; waiting for network publication")
-            return PioneerBluetoothBootstrap(currentConnection,opened,client,authentication,identification,ssid)
+            debugLog("parallel Bluetooth link ready elapsedMs=${elapsedMillis(started)}; waiting for hotspot SSID")
+            return PioneerBluetoothLink(currentConnection, opened, client)
         } catch(error: Throwable) {
-            // Do not turn a failed attempt into a permanent cancellation: the coordinator may retry.
-            // Once published the controller owns cleanup. A late, unpublished result owns itself.
             if(!published) {
                 runCatching { channel?.close() }.onFailure { error.addSuppressed(it) }
                 runCatching { connection?.close() }.onFailure { error.addSuppressed(it) }
@@ -2678,6 +2323,30 @@ class CarPlayController(
             }
             throw error
         }
+    }
+
+    /** Authenticates an already-open link; the caller can overlap this with listener/Bonjour setup. */
+    private fun authenticatePioneerBluetoothLink(
+        link: PioneerBluetoothLink,
+        ssid: String,
+        generation: Int,
+        cancelled: AtomicBoolean,
+    ): PioneerBluetoothBootstrap {
+        val started=System.nanoTime()
+        val identification=config.identification.forWirelessLink(
+            Iap2WirelessLinkRole.BLUETOOTH_BOOTSTRAP,
+            Iap2WirelessIdentification(link.connection.bluetoothAddress,ssid),
+        )
+        connectionProgress?.task(com.shilapi.xcertplay.orchestration.progress.ConnectionTask.AUTHENTICATE,
+            com.shilapi.xcertplay.orchestration.progress.ConnectionTaskState.RUNNING)
+        val authentication=link.client.authenticate(identification,onProgress={ debugLog("parallel Bluetooth $it") })
+        if(isStaleWirelessRun(generation) || cancelled.get()) {
+            throw java.io.InterruptedIOException("Parallel authentication cancelled")
+        }
+        vehicleWirelessStep(ConnectionStep.CONTROL,generation)
+        wirelessEvidence(generation, "BT_AUTH_READY")
+        debugLog("parallel Bluetooth authenticated elapsedMs=${elapsedMillis(started)}; waiting for network publication")
+        return PioneerBluetoothBootstrap(link.connection, link.channel, link.client, authentication, identification, ssid)
     }
 
     private fun startWirelessTunnelControl(stream: BlockingDuplexByteStream): Boolean {
@@ -4117,8 +3786,7 @@ class CarPlayController(
                 val cancelled=pioneerWirelessCancelled
                 val prepared=synchronized(wirelessResourceLock) { pioneerHotspotPrewarm.also { pioneerHotspotPrewarm=null } }
                 (prepared ?: com.shilapi.xcertplay.vehicle.adapters.pioneer.wireless.PioneerVehicleHotspot(
-                    appContext,{ isStaleWirelessRun(generation) || cancelled.get() },::connectionDiagnostic,
-                    config.reconcileCamryBootHotspot)).also {
+                    appContext,{ isStaleWirelessRun(generation) || cancelled.get() },::connectionDiagnostic)).also {
                     it.bindCancellation { isStaleWirelessRun(generation) || cancelled.get() }
                     it.bindTiming(hotspotTimingObserver())
                     it.bindPreparation { detail ->
@@ -4841,7 +4509,7 @@ class CarPlayController(
     }
 
     private fun closeReceivers() {
-        listOfNotNull(permissionCloseable, attachCloseable, detachCloseable, ch341PermissionCloseable).forEach {
+        listOfNotNull(permissionCloseable, attachCloseable, detachCloseable).forEach {
             try {
                 it.close()
             } catch (_: Exception) {
@@ -4851,7 +4519,6 @@ class CarPlayController(
         permissionCloseable = null
         attachCloseable = null
         detachCloseable = null
-        ch341PermissionCloseable = null
     }
 
     private fun closeMfiSession() {
@@ -4872,8 +4539,8 @@ class CarPlayController(
         usbManager ?: throw IOException("USB service is unavailable on this device")
 
     private fun hasRequiredUsbService(): Boolean {
-        if (usbManager != null ||
-            config.transport != CarPlayTransport.WIRED && config.mfiTarget != MfiTarget.USB_CH341) return true
+        // Only the wired iPhone link needs Android's USB service; MFi is the local offline certificate.
+        if (usbManager != null || config.transport != CarPlayTransport.WIRED) return true
         fail(IOException("USB service is unavailable on this device"))
         return false
     }
@@ -5005,14 +4672,8 @@ class CarPlayController(
     private fun CarPlayStatus.debugLogMessage(): String = when (this) {
         CarPlayStatus.DiscoveringMfi ->
             "STEP mfi/start: preparing the configured MFi authentication provider"
-        CarPlayStatus.WaitingForMfi ->
-            "STEP mfi/wait: MFi coprocessor not present; polling"
-        CarPlayStatus.RequestingMfiPermission ->
-            "STEP mfi/permission: requesting CH341 USB access"
         CarPlayStatus.MfiReady ->
             "STEP mfi/ready: MFi authentication provider is ready"
-        CarPlayStatus.WaitingForSystemBoot ->
-            "STEP system/boot: waiting for sys.boot_completed and boot animation to finish"
         CarPlayStatus.StartingHotspot ->
             "STEP wifi/ap: starting the wireless CarPlay access point"
         is CarPlayStatus.HotspotReady ->

@@ -3,7 +3,6 @@ package com.shilapi.xcertplay
 import android.content.Context
 import com.shilapi.xcertplay.airplay.AirPlayIdentity
 import com.shilapi.xcertplay.mfi.LocalMfiAuthenticationClient
-import com.shilapi.xcertplay.orchestration.MfiTarget
 import java.io.File
 import java.security.MessageDigest
 
@@ -11,8 +10,7 @@ import java.security.MessageDigest
 internal object DiPlayBootstrap {
     @Volatile private var ready = false
 
-    @Synchronized fun ensure(context: Context, mfiTarget: MfiTarget) {
-        if (mfiTarget != MfiTarget.LOCAL) return
+    @Synchronized fun ensure(context: Context) {
         if (ready) return
         val target = File(context.noBackupFilesDir, LocalMfiAuthenticationClient.DIRECTORY)
         if (!target.exists()) {

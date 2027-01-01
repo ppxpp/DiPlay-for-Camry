@@ -43,7 +43,7 @@ import org.robolectric.util.ReflectionHelpers
  * The whole path runs here, with its own thread; only the car's adb is a stand-in, which answers when the test says so.
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [29], manifest = Config.NONE, shadows = [HostConnectionSettingsRefreshTest.Bootstrap::class])
+@Config(sdk = [29], manifest = Config.NONE, shadows = [ShadowDiPlayBootstrap::class])
 @LooperMode(LooperMode.Mode.PAUSED)
 class WheelKeyRestartCancelTest {
     private val app: Context = RuntimeEnvironment.getApplication()

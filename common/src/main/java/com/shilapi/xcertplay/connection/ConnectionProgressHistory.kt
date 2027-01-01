@@ -29,7 +29,7 @@ internal class ConnectionProgressHistory(context: Context) {
         }
         val link = if (wireless) "wireless-${config.wirelessHotspotMode.name}-native"
             else "usb-${if (config.optimizedLwipEnabled) "lwip-optimized" else if (PioneerLwipRuntime.enabled(context)) "lwip" else "framework"}"
-        val profile = "$link-${channel.name}-${config.mfiTarget.name}"
+        val profile = "$link-${channel.name}-LOCAL"
         val samples = read(profile)
         val baseline = if (samples.isEmpty()) null else ConnectionTiming(
             ConnectionStep.entries.associateWith { step -> median(samples.map { it.durations.getValue(step) }) },

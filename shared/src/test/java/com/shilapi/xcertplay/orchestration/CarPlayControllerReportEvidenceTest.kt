@@ -142,7 +142,7 @@ class CarPlayControllerReportEvidenceTest {
     private fun controller(transport: CarPlayTransport) = CarPlayController(
         app,
         CarPlayRuntimeConfig(
-            mfiTarget = MfiTarget.LOCAL, transport = transport,
+            transport = transport,
             identification = Iap2IdentificationConfig(name = "test", modelIdentifier = "test", manufacturer = "test",
                 serialNumber = "test", firmwareVersion = "1", hardwareVersion = "1", carPlayUsbInterfaceNumber = 3),
         ),

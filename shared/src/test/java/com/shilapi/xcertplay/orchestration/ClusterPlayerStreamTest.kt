@@ -20,8 +20,7 @@ class ClusterPlayerStreamTest {
         val initial = CarPlayClusterDisplay.Content.TURN_CARD.url
         val config = AirPlayConfig("test","test","","1",AirPlayDisplayConfig(800,480),
             cluster=AirPlayDisplayConfig(1600,600,initialUrl=initial))
-        val controller = CarPlayController(app,CarPlayRuntimeConfig(mfiTarget=MfiTarget.LOCAL,
-            transport=CarPlayTransport.WIRED,identification=Iap2IdentificationConfig(name="test",modelIdentifier="test",
+        val controller = CarPlayController(app,CarPlayRuntimeConfig(transport=CarPlayTransport.WIRED,identification=Iap2IdentificationConfig(name="test",modelIdentifier="test",
                 manufacturer="test",serialNumber="test",firmwareVersion="1",hardwareVersion="1",carPlayUsbInterfaceNumber=3)),
             config,AirPlayIdentity.generate(),PairingStore(),object:AirPlaySessionListener{},object:AirPlayMediaHandler{}, {})
         val session = AirPlaySession(Socket(),config,AirPlayIdentity.generate(),PairingStore(),null,

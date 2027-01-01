@@ -1,13 +1,11 @@
 package com.shilapi.xcertplay
 
 import android.app.Application
-import android.content.Context
 import android.content.Intent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.ScrollView
 import android.widget.TextView
-import com.shilapi.xcertplay.airplay.AirPlayIdentity
 import com.shilapi.xcertplay.host.R
 import com.shilapi.xcertplay.update.UpdateAvailability
 import com.shilapi.xcertplay.update.UpdateChannel
@@ -23,8 +21,6 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
-import org.robolectric.annotation.Implements
-import org.robolectric.annotation.Implementation
 import org.robolectric.shadows.ShadowAlertDialog
 import org.robolectric.util.ReflectionHelpers
 
@@ -32,7 +28,7 @@ import org.robolectric.util.ReflectionHelpers
 @Config(
     sdk = [29],
     qualifiers = "en-w900dp-h600dp-land",
-    shadows = [UpdateHostNoticeTest.Bootstrap::class],
+    shadows = [ShadowDiPlayBootstrap::class],
 )
 class UpdateHostNoticeTest {
     private val application: Application = RuntimeEnvironment.getApplication()
@@ -110,13 +106,5 @@ class UpdateHostNoticeTest {
         if (view is ViewGroup) for (index in 0 until view.childCount) {
             yieldAll(descendants(view.getChildAt(index)))
         }
-    }
-
-    /** The projection screen must start without the private MFi identity used by real cars. */
-    @Implements(DiPlayBootstrap::class, isInAndroidSdk = false)
-    internal class Bootstrap {
-        @Implementation fun ensure(context: Context) = Unit
-
-        @Implementation fun deviceId(identity: AirPlayIdentity): String = "02:00:00:00:00:01"
     }
 }

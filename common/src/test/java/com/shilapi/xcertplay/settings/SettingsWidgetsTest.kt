@@ -7,7 +7,6 @@ import android.widget.RadioButton
 import android.widget.TextView
 import com.shilapi.xcertplay.DiPlayPalette
 import com.shilapi.xcertplay.airplay.CarPlayDisplayScale
-import com.shilapi.xcertplay.orchestration.MfiTarget
 import com.shilapi.xcertplay.orchestration.WirelessHotspotMode
 import org.junit.Assert.*
 import org.junit.Test
@@ -31,18 +30,6 @@ class SettingsWidgetsTest {
             row.switch.isChecked = false
             assertEquals(listOf(false), saved)
         }
-    }
-
-    @Test fun choicesEmitOnlyNewSelectionsAndIgnoreClearingTheSelection() {
-        val saved = mutableListOf<MfiTarget>()
-        val row = ConnectionSettingsSection.createMfiTargetChoice(context, MfiTarget.LOCAL,
-            onSelected = saved::add)
-        assertTrue(saved.isEmpty())
-        val target = views(row.container).filterIsInstance<RadioButton>().first { it.tag == MfiTarget.USB_CH341 }
-        row.radioGroup.check(target.id)
-        row.radioGroup.check(target.id)
-        row.radioGroup.clearCheck()
-        assertEquals(listOf(MfiTarget.USB_CH341), saved)
     }
 
     @Test fun resolutionDisplayAndSliderStayWithinTheSameRangeWithoutSavingDuringConstruction() {

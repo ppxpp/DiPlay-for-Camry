@@ -56,7 +56,7 @@ class WirelessStartupControllerTest {
         override fun getSystemService(name: String): Any? =
             if (!p2pService && name == Context.WIFI_P2P_SERVICE) null else super.getSystemService(name)
     },
-        CarPlayRuntimeConfig(mfiTarget = MfiTarget.LOCAL, transport = transport, wirelessHotspotMode = mode,
+        CarPlayRuntimeConfig(transport = transport, wirelessHotspotMode = mode,
             identification = Iap2IdentificationConfig(name = "test", modelIdentifier = "test", manufacturer = "test",
                 serialNumber = "test", firmwareVersion = "1", hardwareVersion = "1", carPlayUsbInterfaceNumber = 3),
             wirelessBluetoothDeviceAddress = chosenIphone,

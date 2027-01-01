@@ -40,7 +40,7 @@ class CarPlayControllerFirstFrameTest {
     private fun controller(frames: MutableList<AirPlaySession>) = CarPlayController(
         RuntimeEnvironment.getApplication(),
         CarPlayRuntimeConfig(
-            mfiTarget = MfiTarget.LOCAL, transport = CarPlayTransport.WIRED,
+            transport = CarPlayTransport.WIRED,
             identification = Iap2IdentificationConfig(name = "test", modelIdentifier = "test", manufacturer = "test",
                 serialNumber = "test", firmwareVersion = "1", hardwareVersion = "1", carPlayUsbInterfaceNumber = 3),
         ),
