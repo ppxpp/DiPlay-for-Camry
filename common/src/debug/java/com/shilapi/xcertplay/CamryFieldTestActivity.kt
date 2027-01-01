@@ -140,7 +140,7 @@ private object CamryFieldTest {
 
     fun restoreWifiAdb(context: Context) {
         runCatching {
-            if (!enabled(context) || !BootReceiver.gateReady() || apState(context) != 13) return
+            if (!enabled(context) || apState(context) != 13) return
             val boot = bootId()
             val state = prefs(context)
             if (state.getString(WIFI_ADB_REQUEST_BOOT, null) == boot || wifiAdbListening()) return
@@ -191,7 +191,7 @@ private object CamryFieldTest {
                         { !enabled(context) || PioneerWiredSession.active },
                         { PioneerDebugRuntime.log(context, it) })
                     if (apState(context) == 14) {
-                        root.run(HotspotProbeAction.START)
+                        root.run(HotspotProbeAction.PREPARE)
                     } else {
                         val early = try {
                             root.run(HotspotProbeAction.EARLY_AP_5GHZ)
@@ -214,7 +214,7 @@ private object CamryFieldTest {
                             Thread.sleep(100)
                         }
                         root.run(HotspotProbeAction.FIREWALL)
-                    } else root.run(HotspotProbeAction.START)
+                    } else root.run(HotspotProbeAction.PREPARE)
                     }
                     PioneerDebugRuntime.log(context, "CAMRY_FIELD_TEST hotspot_restored bootId=$boot")
                 }
