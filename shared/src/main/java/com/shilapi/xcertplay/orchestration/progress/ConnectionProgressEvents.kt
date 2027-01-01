@@ -6,10 +6,6 @@ import com.shilapi.xcertplay.orchestration.CarPlayStatus
 fun ConnectionProgress.status(status: CarPlayStatus) {
     if(channel == ConnectionChannel.PIONEER_WIRELESS) {
         when(status) {
-            CarPlayStatus.WaitingForSystemBoot -> {
-                task(ConnectionTask.SYSTEM_BOOT,ConnectionTaskState.RUNNING)
-                step(ConnectionStep.PREPARATION)
-            }
             CarPlayStatus.ConnectingBluetooth -> task(ConnectionTask.WIRELESS_LINK,ConnectionTaskState.RUNNING)
             CarPlayStatus.WaitingVehicleBluetooth -> task(ConnectionTask.WIRELESS_LINK,ConnectionTaskState.RUNNING,"vehicle_bluetooth_wait")
             CarPlayStatus.StartingHotspot -> task(ConnectionTask.WIRELESS_NETWORK,ConnectionTaskState.RUNNING)
@@ -50,8 +46,6 @@ fun ConnectionProgress.status(status: CarPlayStatus) {
     }
     when (status) {
         CarPlayStatus.DiscoveringMfi, CarPlayStatus.MfiReady -> step(ConnectionStep.PREPARATION)
-        CarPlayStatus.WaitingForMfi, CarPlayStatus.RequestingMfiPermission -> step(ConnectionStep.PREPARATION, true)
-        CarPlayStatus.WaitingForSystemBoot -> Unit
         CarPlayStatus.DiscoveringIphone, CarPlayStatus.WaitingForReenumeration,
         CarPlayStatus.SelectingConfiguration, CarPlayStatus.OpeningDataPaths,
         CarPlayStatus.ConnectingBluetooth -> step(ConnectionStep.DEVICE)

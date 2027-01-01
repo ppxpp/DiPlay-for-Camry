@@ -10,6 +10,9 @@ enum class ConnectionOutcome { CONNECTING, RETRYING, FAILED, COMPLETE, CANCELLED
 
 data class ConnectionTiming(val durations: Map<ConnectionStep, Long>, val totalMillis: Long)
 
+/** Monotonic timestamps of one step; UI derives durations from them so a late subscriber sees the same value. */
+data class StepTiming(val enteredAtMs: Long, val finishedAtMs: Long? = null)
+
 data class ConnectionProgressSnapshot(
     val steps: List<ConnectionStep>,
     val current: ConnectionStep,
@@ -29,6 +32,8 @@ data class ConnectionProgressSnapshot(
     val facts: Map<String, String> = emptyMap(),
     val measuredTasks: List<ConnectionMeasuredTask> = emptyList(),
     val renderedConnectionReady: Boolean = false,
+    val stepTimings: Map<ConnectionStep, StepTiming> = emptyMap(),
+    val attemptStartedAtMs: Long = 0L,
 )
 
 class ConnectionProgress(
@@ -42,7 +47,7 @@ class ConnectionProgress(
     private val onCompleted: (ConnectionTiming) -> Unit = {},
     val channel: ConnectionChannel = if (wireless) ConnectionChannel.WIRELESS else ConnectionChannel.FRAMEWORK,
 ) {
-    @Volatile private var telemetryObserver: ((ConnectionProgressSnapshot) -> Unit)? = null
+    private val telemetryObservers = mutableListOf<(ConnectionProgressSnapshot) -> Unit>()
     private var renderedReady = false
     /** Real frame + transport readiness, independently of a provisional UI failure/retry state. */
     @Synchronized fun renderedConnectionReady() {
@@ -55,10 +60,13 @@ class ConnectionProgress(
     private val measuredTasks = linkedMapOf<String, ConnectionMeasuredTask>()
     /** Initial capture and registration share the same lock as every state mutation. */
     @Synchronized fun observeTelemetry(observer: (ConnectionProgressSnapshot) -> Unit) {
-        telemetryObserver = observer
+        if (observer !in telemetryObservers) telemetryObservers += observer
         changed()
     }
-    private fun changed() { runCatching { telemetryObserver?.invoke(snapshot()) } }
+    private fun changed() {
+        val snapshot = snapshot()
+        telemetryObservers.toList().forEach { observer -> runCatching { observer(snapshot) } }
+    }
     @Synchronized fun recordFailure(value: ConnectionFailure) {
         if (outcome != ConnectionOutcome.CONNECTING) return
         if (failure == null) failure = value
@@ -89,6 +97,8 @@ class ConnectionProgress(
     private var current = stepsFor(wireless, channel).first()
     @Volatile private var outcome = ConnectionOutcome.CONNECTING
     private val durations = linkedMapOf<ConnectionStep, Long>()
+    private val stepTimings = linkedMapOf<ConnectionStep, StepTiming>()
+    init { stepTimings[current] = StepTiming(started) }
     private val visited = linkedSetOf(current)
     private var waiting = false
     private var waitingSince = started
@@ -118,6 +128,8 @@ class ConnectionProgress(
         if (next == current) { changed(); return }
         if (channel == ConnectionChannel.PIONEER_WIRELESS && current !in wirelessCompleted) return
         accrue(now)
+        finishCurrentStep(now)
+        stepTimings[next] = StepTiming(now)
         current = next
         visited += next
         changed()
@@ -139,7 +151,10 @@ class ConnectionProgress(
     @Synchronized fun failWirelessStep(failed: ConnectionStep, detail: String = "") {
         if(channel!=ConnectionChannel.PIONEER_WIRELESS || outcome!=ConnectionOutcome.CONNECTING) return
         require(failed in PIONEER_WIRELESS_STEPS)
-        accrue(clock())
+        val now = clock()
+        accrue(now)
+        finishCurrentStep(now)
+        stepTimings[failed] = StepTiming(now, now)
         current=failed
         visited+=failed
         task(ConnectionTask.WIRELESS_LINK,ConnectionTaskState.FAILED,detail)
@@ -154,6 +169,7 @@ class ConnectionProgress(
             val now = clock()
             if (waiting) userWaitMillis += (now - waitingSince).coerceAtLeast(0)
             accrue(now)
+            finishCurrentStep(now)
             ended = now
         }
         taskTimings.values.filter { it.state in setOf(ConnectionTaskState.RUNNING, ConnectionTaskState.RETRYING) }.forEach {
@@ -180,6 +196,7 @@ class ConnectionProgress(
             val now = clock()
             if (waiting) userWaitMillis += (now - waitingSince).coerceAtLeast(0)
             accrue(now)
+            finishCurrentStep(now)
             ended = now
             waiting = false
             task(ConnectionTask.VIDEO_RENDER, ConnectionTaskState.COMPLETE)
@@ -219,10 +236,17 @@ class ConnectionProgress(
             attempt, ((if (outcome == ConnectionOutcome.RETRYING && !hasRendered) now else end) - overallStartedMillis).coerceAtLeast(0),
             historySamples, expected, remaining,
             taskTimings.map { (task, timing) -> ConnectionTaskSnapshot(task, timing.state,
-                if (timing.start == null) 0 else ((timing.end ?: end) - timing.start!!).coerceAtLeast(0), timing.detail, timing.observedStart) },
+                if (timing.start == null) 0 else ((timing.end ?: end) - timing.start!!).coerceAtLeast(0), timing.detail, timing.observedStart,
+                timing.start, timing.end) },
             userWaitMillis + if (waiting && ended == null) (now - waitingSince).coerceAtLeast(0) else 0,
             failure, facts.toMap(), measuredTasks.values.toList(), renderedReady,
+            stepTimings.toMap(), started,
         )
+    }
+
+    private fun finishCurrentStep(now: Long) {
+        val timing = stepTimings[current] ?: StepTiming(now)
+        if (timing.finishedAtMs == null) stepTimings[current] = timing.copy(finishedAtMs = now)
     }
 
     private fun accrue(now: Long) {

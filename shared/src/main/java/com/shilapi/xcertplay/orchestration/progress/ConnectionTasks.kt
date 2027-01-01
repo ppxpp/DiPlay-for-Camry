@@ -4,7 +4,6 @@ package com.shilapi.xcertplay.orchestration.progress
 enum class ConnectionTaskState { PENDING, RUNNING, COMPLETE, REUSED, RETRYING, FAILED, CANCELLED, SKIPPED }
 enum class ConnectionChannel { VPN, LWIP, WIRELESS, PIONEER_WIRELESS, FRAMEWORK }
 enum class ConnectionTask(val id: String, val step: ConnectionStep) {
-    SYSTEM_BOOT("system-boot", ConnectionStep.PREPARATION),
     ROOT("root", ConnectionStep.PREPARATION), CONFIG("config", ConnectionStep.PREPARATION),
     DETECT("device-detect", ConnectionStep.PREPARATION), COMPONENTS("components", ConnectionStep.PREPARATION),
     BUFFERS("buffers", ConnectionStep.PREPARATION),
@@ -26,11 +25,11 @@ enum class ConnectionTask(val id: String, val step: ConnectionStep) {
 }
 
 data class ConnectionTaskSnapshot(val task: ConnectionTask, val state: ConnectionTaskState,
-    val elapsedMillis: Long, val detail: String, val observedStart: Boolean = true)
+    val elapsedMillis: Long, val detail: String, val observedStart: Boolean = true,
+    val startedAtMs: Long? = null, val endedAtMs: Long? = null)
 
 fun connectionTasks(channel: ConnectionChannel): List<ConnectionTask> = ConnectionTask.entries.filter { task ->
     when (task) {
-        ConnectionTask.SYSTEM_BOOT -> channel == ConnectionChannel.PIONEER_WIRELESS
         ConnectionTask.SESSION_AUTH -> channel != ConnectionChannel.WIRELESS
         ConnectionTask.ROOT -> channel in setOf(ConnectionChannel.VPN,ConnectionChannel.PIONEER_WIRELESS)
         ConnectionTask.VPN_PERMISSION, ConnectionTask.TUN, ConnectionTask.TUN_INFO -> channel in setOf(ConnectionChannel.VPN, ConnectionChannel.FRAMEWORK)
