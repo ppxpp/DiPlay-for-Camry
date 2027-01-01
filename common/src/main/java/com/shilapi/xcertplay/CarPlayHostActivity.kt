@@ -102,6 +102,7 @@ import com.shilapi.xcertplay.airplay.CarPlayClusterDisplay
 import com.shilapi.xcertplay.airplay.AirPlaySafeArea
 import com.shilapi.xcertplay.airplay.AirPlaySession
 import com.shilapi.xcertplay.airplay.AirPlaySessionListener
+import com.shilapi.xcertplay.airplay.AirPlayDeviceInfo
 import com.shilapi.xcertplay.airplay.CarPlayMediaEngine
 import com.shilapi.xcertplay.airplay.AudioPacketCapture
 import com.shilapi.xcertplay.airplay.SafeAreaRect
@@ -123,7 +124,6 @@ import com.shilapi.xcertplay.orchestration.CarPlayTransport
 import com.shilapi.xcertplay.orchestration.ConnectionFailureCause
 import com.shilapi.xcertplay.orchestration.ManualHotspotBand
 import com.shilapi.xcertplay.orchestration.ManualHotspotSecurity
-import com.shilapi.xcertplay.orchestration.MfiTarget
 import com.shilapi.xcertplay.orchestration.WirelessHotspotMode
 import com.shilapi.xcertplay.orchestration.isManualHotspotChannelCompatible
 import com.shilapi.xcertplay.settings.ConnectionSettingsSection
@@ -269,6 +269,8 @@ open class CarPlayHostActivity : ComponentActivity() {
     private var languagePreferenceAtCreate: String? = null
     private var skipUsbAutoStart = false
     private var forwarded = false
+    /** True when this Host attached to a session created by the application-scoped owner. */
+    private var runtimeManaged = false
 
     override fun attachBaseContext(newBase: Context) {
         super.attachBaseContext(AppLocale.wrap(newBase))
@@ -282,21 +284,6 @@ open class CarPlayHostActivity : ComponentActivity() {
     private var vpnRootFailureDialog: android.app.AlertDialog? = null
 
     private fun createRuntimeConfig(): CarPlayRuntimeConfig = CarPlayRuntimeConfig(
-        mfiTarget = mfiTarget,
-        ch341Devices = if (mfiTarget == MfiTarget.USB_CH341) {
-            listOf(UsbDeviceId(0x1a86, 0x5512))
-        } else {
-            emptyList()
-        },
-        // The CP latches its I2C address from the RST level at its own power-up, so the host must
-        // not pulse RST before discovery. Driving D0 re-latches the part onto the alternate
-        // address (0x10), where the accessory certificate is not readable. Leave RST at its
-        // hardware pull (VCC -> 0x11) and let the scanner find the part with its certificate.
-        // Set this back to 0 to restore the D0 pulse.
-        ch341MfiResetGpio = null,
-        linuxI2cPath = if (mfiTarget == MfiTarget.I2C) mfiI2cPath.trim() else null,
-        remoteMfiServer = remoteMfiServer.trim().takeIf { it.isNotEmpty() },
-        remoteMfiToken = remoteMfiToken.takeIf { it.isNotEmpty() },
         identification = Iap2IdentificationConfig(
             name = "DiPlay",
             modelIdentifier = normalizedModel(),
@@ -331,9 +318,6 @@ open class CarPlayHostActivity : ComponentActivity() {
         manualHotspotInterface = manualHotspotInterface,
         existingWifiSsid = existingWifiSsid,
         existingWifiPassphrase = existingWifiPassphrase,
-        waitForBootCompleted = wirelessEnabled && com.shilapi.xcertplay.pioneer.CamryAdaptation.enabled(this) &&
-            AirPlayPersistence.loadWaitForBootCompleted(this),
-        reconcileCamryBootHotspot = wirelessEnabled && BootReceiver.consumeBootHotspotCheck(),
         existingWifiInterface = existingWifiInterface.trim().takeIf { it.isNotEmpty() },
         locationReportingEnabled = locationReportingEnabled,
         availableCurrentMilliAmps = AirPlayPersistence.loadUsbChargingCurrent(this).milliAmps,
@@ -531,13 +515,6 @@ open class CarPlayHostActivity : ComponentActivity() {
     // The [settingsMenuSurroundings] it was built in. No control changes them, so only a new menu follows them.
     private var settingsMenuBuiltIn: List<Any?>? = null
     private var disconnectSessionButton: DiPlayButton? = null
-    private var mfiTargetGroup: RadioGroup? = null
-    private var mfiI2cFields: View? = null
-    private var mfiRemoteFields: View? = null
-    private var mfiErrorView: TextView? = null
-    private var mfiI2cPathInput: EditText? = null
-    private var remoteMfiServerInput: EditText? = null
-    private var remoteMfiTokenInput: EditText? = null
     private var settingsBaseline: SettingsBaseline? = null
     // The staged menu settings as they stood when it opened, so leaving can tell whether any
     // edit is pending. A hash, not the values: one of them is the hotspot passphrase.
@@ -717,10 +694,6 @@ open class CarPlayHostActivity : ComponentActivity() {
     private var microphoneAvailable = false
     private var microphonePermissionResolved = false
     private var wirelessEnabled = false
-    private var mfiTarget = MfiTarget.LOCAL
-    private var mfiI2cPath = AirPlayPersistence.DEFAULT_MFI_I2C_PATH
-    private var remoteMfiServer = ""
-    private var remoteMfiToken = ""
     private var wirelessPermissionsReady = false
     private var wirelessHotspotMode = WirelessHotspotMode.WIFI_P2P
     private var manualHotspotSsid = ""
@@ -842,8 +815,15 @@ open class CarPlayHostActivity : ComponentActivity() {
                 AirPlayPersistence.saveWirelessEnabled(this@CarPlayHostActivity, true)
                 wirelessEnabled = true
                 wirelessPermissionsReady = hasRequiredWirelessPermissions()
-                showDiPlayHome(wirelessAutoConnect = true)
-                CarPlayBackgroundSession.stop()
+                // Stop the wired session first, then let the orchestrator decide the wireless retry.
+                CarPlayBackgroundSession.stop {
+                    val started = com.shilapi.xcertplay.bootstrap.ConnectionOrchestrator.onWake(
+                        com.shilapi.xcertplay.bootstrap.ConnectionOrchestrator.WakeSource.USB_DETACH_WIRELESS,
+                    )
+                    if (!started) mainHandler.post {
+                        if (!isDestroyed && !isFinishing) showDiPlayHome(wirelessAutoConnect = true)
+                    }
+                }
             }
             mainHandler.postDelayed(detachCheck, 800L)
         }
@@ -876,6 +856,23 @@ open class CarPlayHostActivity : ComponentActivity() {
     private var failurePendingAfterMenu: CarPlayStatus.Failed? = null
     private val shuttingDown = AtomicBoolean(false)
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val backgroundSessionObserver: (CarPlayBackgroundSession.Snapshot?) -> Unit = { snapshot ->
+        if (snapshot != null && !isDestroyed && !isFinishing && controller !== snapshot.controller) {
+            mainHandler.post {
+                if (!isDestroyed && !isFinishing && controller !== snapshot.controller) {
+                    if (CarPlayBackgroundSession.isOwner(com.shilapi.xcertplay.bootstrap.CarPlayConnectionRuntime.ownerToken)) {
+                        runtimeManaged = true
+                    }
+                    if (!adoptBackgroundSession()) {
+                        // The owner replaces the controller after a retry/reconfiguration. Stay on the
+                        // waiting surface until the replacement is stored; connection policy is not
+                        // moved into this Activity.
+                        appendLog("Waiting for the replacement background session")
+                    }
+                }
+            }
+        }
+    }
     private val requestDelayedAssignedSiri = Runnable {
         val pending = delayedDoubleSiri
         delayedDoubleSiri = null
@@ -1179,11 +1176,12 @@ open class CarPlayHostActivity : ComponentActivity() {
         if (isIphoneUsbAttachment(intent)) {
             AirPlayPersistence.saveWirelessEnabled(this, false)
         }
-        if (runCatching { DiPlayBootstrap.ensure(this, AirPlayPersistence.loadMfiTarget(this)) }.isFailure) {
-            OwnScreenStart.start(this, Intent(this, DiPlayActivity::class.java), ::appendLog)
+        if (runCatching { DiPlayBootstrap.ensure(this) }.isFailure) {
+            OwnScreenStart.start(this, Intent(this, StartupActivity::class.java), ::appendLog)
             finish(); return
         }
         CarPlayBackgroundSession.markHost(this)
+        CarPlayBackgroundSession.addObserver(backgroundSessionObserver)
         window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         getSystemService(android.hardware.display.DisplayManager::class.java)
             ?.registerDisplayListener(clusterDisplayListener, mainHandler)
@@ -1272,21 +1270,37 @@ open class CarPlayHostActivity : ComponentActivity() {
         )
 
         appendLog(
-            "Host started; MFI target=${mfiTargetLabel(mfiTarget)}; " +
+            "Host started; " +
                 "transport=${if (wirelessEnabled) "wireless" else "wired"}; " +
                 "task=$taskId (${if (this is SameTaskCarPlayHostActivity) "DiPlay's task" else "own task"})",
         )
         val reusedBackgroundSession = adoptBackgroundSession()
-        if (!reusedBackgroundSession) ConnectionAnalytics.accept(applicationContext, wirelessEnabled,
-            if (intent.action == android.hardware.usb.UsbManager.ACTION_USB_DEVICE_ATTACHED) "usb_attach"
-            else intent.getStringExtra(ConnectionAnalytics.SOURCE_EXTRA) ?: "external_entry")
         microphoneAvailable =
             checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         microphonePermissionResolved = microphoneAvailable
-        skipUsbAutoStart = isIphoneUsbAttachment(intent) && !DiPlayPreferences.autoConnect(this)
         if (reusedBackgroundSession) {
+            runtimeManaged = CarPlayBackgroundSession.isOwner(
+                com.shilapi.xcertplay.bootstrap.CarPlayConnectionRuntime.ownerToken,
+            )
             updateDebugOverlays()
-        } else if (microphonePermissionResolved) {
+            return
+        }
+        if (com.shilapi.xcertplay.bootstrap.ConnectionOrchestrator.isInstalled()) {
+            // The Host is a rendering surface only. An external/legacy entry without a ready
+            // session goes back to the startup console; the application owner keeps connecting.
+            OwnScreenStart.start(
+                this,
+                Intent(this, StartupActivity::class.java).addFlags(
+                    Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or Intent.FLAG_ACTIVITY_SINGLE_TOP,
+                ),
+                ::appendLog,
+            )
+            finish()
+            return
+        }
+        // Direct component instantiation in tests/legacy tools without the application pipeline.
+        skipUsbAutoStart = isIphoneUsbAttachment(intent) && !DiPlayPreferences.autoConnect(this)
+        if (microphonePermissionResolved) {
             if (!skipUsbAutoStart) requestStartupPrerequisites()
         } else {
             microphonePermission.launch(Manifest.permission.RECORD_AUDIO)
@@ -1355,10 +1369,6 @@ open class CarPlayHostActivity : ComponentActivity() {
     private fun loadConnectionSettings() {
         hideBydCallPopup = AirPlayPersistence.loadHideBydCallPopup(this)
         wirelessEnabled = AirPlayPersistence.loadWirelessEnabled(this)
-        mfiTarget = AirPlayPersistence.loadMfiTarget(this)
-        mfiI2cPath = AirPlayPersistence.loadMfiI2cPath(this)
-        remoteMfiServer = AirPlayPersistence.loadRemoteMfiServer(this)
-        remoteMfiToken = AirPlayPersistence.loadRemoteMfiToken(this)
         locationReportingEnabled = AirPlayPersistence.loadLocationReportingEnabled(this)
         wirelessHotspotMode = AirPlayPersistence.loadWirelessHotspotMode(this)
         existingWifiSsid = AirPlayPersistence.loadExistingWifiSsid(this)
@@ -1576,6 +1586,12 @@ open class CarPlayHostActivity : ComponentActivity() {
         setIntent(intent)
         com.shilapi.xcertplay.pioneer.PioneerDebugRuntime.log(this, "UI_ROUTE host new-intent action=${intent.action} controller=${controller != null}")
         if (isIphoneUsbAttachment(intent)) {
+            if (runtimeManaged) {
+                com.shilapi.xcertplay.bootstrap.ConnectionOrchestrator.selectTransport(
+                    com.shilapi.xcertplay.orchestration.CarPlayTransport.WIRED,
+                )
+                return
+            }
             if (!DiPlayPreferences.autoConnect(this)) {
                 com.shilapi.xcertplay.pioneer.PioneerDebugRuntime.log(this, "UI_ROUTE host ignored USB attach while auto-connect is disabled")
                 return
@@ -2450,6 +2466,12 @@ open class CarPlayHostActivity : ComponentActivity() {
         vpnRootGeneration++
         vpnRootFailureDialog?.dismiss()
         vpnRootFailureDialog = null
+        CarPlayBackgroundSession.removeObserver(backgroundSessionObserver)
+        if (runtimeManaged && !shuttingDown.get()) {
+            controller?.let {
+                runCatching { com.shilapi.xcertplay.bootstrap.CarPlayConnectionRuntime.onHostDetached(it) }
+            }
+        }
         CarPlayBackgroundSession.clearHost(this)
         stopObservingCamryNight?.invoke()
         stopObservingCamryNight = null
@@ -3626,14 +3648,6 @@ open class CarPlayHostActivity : ComponentActivity() {
                 }
             }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
-        content.addView(
-            buildMfiTargetSection(),
-            LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-            ).apply { topMargin = dp(14) },
-        )
-
         val wirelessRowResult = ConnectionSettingsSection.createWirelessCarPlayRow(
             context = this,
             checked = wirelessEnabled,
@@ -4264,7 +4278,6 @@ open class CarPlayHostActivity : ComponentActivity() {
 
     /** Brings a reused menu's status lines, icon and messages up to date, as a new menu would show them. */
     private fun refreshReusedSettingsMenu() {
-        updateMfiTargetFields()
         updateManualHotspotFields()
         manualHotspotErrorView?.visibility = View.GONE
         updateHotspotStatusBlock()
@@ -4275,10 +4288,6 @@ open class CarPlayHostActivity : ComponentActivity() {
         AirPlayPersistence.saveHideBydCallPopup(this, hideBydCallPopup)
         AirPlayPersistence.saveSettingsGestureFingers(this, gestureFingerCount)
         AirPlayPersistence.saveWirelessEnabled(this, wirelessEnabled)
-        AirPlayPersistence.saveMfiTarget(this, mfiTarget)
-        AirPlayPersistence.saveMfiI2cPath(this, mfiI2cPath)
-        AirPlayPersistence.saveRemoteMfiServer(this, remoteMfiServer)
-        AirPlayPersistence.saveRemoteMfiToken(this, remoteMfiToken)
         AirPlayPersistence.saveWirelessHotspotMode(this, wirelessHotspotMode)
         AirPlayPersistence.saveExistingWifiCredentials(this, existingWifiSsid, existingWifiPassphrase)
         AirPlayPersistence.saveExistingWifiInterface(this, existingWifiInterface)
@@ -4338,7 +4347,7 @@ open class CarPlayHostActivity : ComponentActivity() {
 
     /** Mirrors [persistMenuSettings]: a field staged there belongs here too. */
     private fun menuSettingsValues(): List<Any?> = listOf(
-        gestureFingerCount, wirelessEnabled, mfiTarget, mfiI2cPath, remoteMfiServer, remoteMfiToken,
+        gestureFingerCount, wirelessEnabled,
         wirelessHotspotMode, existingWifiSsid, existingWifiPassphrase, existingWifiInterface,
         manualHotspotSsid,
         manualHotspotPassphrase, manualHotspotBand, manualHotspotChannel, manualHotspotSecurity,
@@ -4420,7 +4429,6 @@ open class CarPlayHostActivity : ComponentActivity() {
         settingsBaseline = null
         locationPermissionAvailable = hasFineLocationPermission()
         hotspotStatus = baseline.hotspotStatus
-        syncMfiSettingsControls()
         updateManualHotspotFields()
         updateAirPlayIconPreview()
         updateSafeAreaSummary()
@@ -4437,159 +4445,6 @@ open class CarPlayHostActivity : ComponentActivity() {
         } else {
             refreshWindowIfFitChanged(fitBefore)
         }
-    }
-
-    private fun buildMfiTargetSection(): View {
-        val section = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-        }
-        val targetChoice = ConnectionSettingsSection.createMfiTargetChoice(
-            context = this,
-            selected = mfiTarget,
-            theme = settingsOverlayTheme,
-        ) { target ->
-            if (mfiTarget == target) return@createMfiTargetChoice
-            mfiTarget = target
-            updateMfiTargetFields()
-            appendLog("MFI target: ${mfiTargetLabel(target)}; applies when settings close")
-        }
-        mfiTargetGroup = targetChoice.radioGroup
-        section.addView(
-            targetChoice.container,
-            LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-            ),
-        )
-
-        val i2cFields = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            addView(
-                settingsInputRow(
-                    getString(R.string.i2c_device),
-                    mfiI2cPath,
-                    onInputCreated = { mfiI2cPathInput = it },
-                ) { value ->
-                    mfiI2cPath = value
-                    mfiErrorView?.visibility = View.GONE
-                },
-                LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                ),
-            )
-            addView(
-                menuText(getString(R.string.linux_device_path_for_example_dev_i2c_1), 14f, MENU_SECONDARY),
-                LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                ).apply { topMargin = dp(4) },
-            )
-        }
-        section.addView(
-            i2cFields,
-            LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-            ).apply { topMargin = dp(8) },
-        )
-        mfiI2cFields = i2cFields
-
-        val remoteFields = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            addView(
-                settingsInputRow(
-                    getString(R.string.server_address),
-                    remoteMfiServer,
-                    onInputCreated = { remoteMfiServerInput = it },
-                ) { value ->
-                    remoteMfiServer = value
-                },
-                LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                ),
-            )
-            addView(
-                settingsInputRow(
-                    getString(R.string.token_optional),
-                    remoteMfiToken,
-                    password = true,
-                    onInputCreated = { remoteMfiTokenInput = it },
-                ) { value ->
-                    remoteMfiToken = value
-                },
-                LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                ).apply { topMargin = dp(8) },
-            )
-            addView(
-                menuText(
-                    getString(R.string.settings_mfi_address_hint),
-                    14f,
-                    MENU_SECONDARY,
-                ),
-                LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                ).apply { topMargin = dp(4) },
-            )
-        }
-        section.addView(
-            remoteFields,
-            LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-            ).apply { topMargin = dp(8) },
-        )
-        mfiRemoteFields = remoteFields
-        val error = menuText("", 14f, MENU_DANGER).apply {
-            visibility = View.GONE
-        }
-        section.addView(
-            error,
-            LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-            ).apply { topMargin = dp(6) },
-        )
-        mfiErrorView = error
-        updateMfiTargetFields()
-        return section
-    }
-
-    private fun updateMfiTargetFields() {
-        mfiI2cFields?.visibility = if (mfiTarget == MfiTarget.I2C) View.VISIBLE else View.GONE
-        mfiRemoteFields?.visibility = if (mfiTarget == MfiTarget.REMOTE) View.VISIBLE else View.GONE
-        mfiErrorView?.visibility = View.GONE
-    }
-
-    private fun syncMfiSettingsControls() {
-        mfiTargetGroup?.let { group ->
-            val button = (0 until group.childCount)
-                .map { group.getChildAt(it) }
-                .filterIsInstance<RadioButton>()
-                .firstOrNull { it.tag == mfiTarget }
-            button?.let { group.check(it.id) }
-        }
-        if (mfiI2cPathInput?.text?.toString() != mfiI2cPath) {
-            mfiI2cPathInput?.setText(mfiI2cPath)
-        }
-        if (remoteMfiServerInput?.text?.toString() != remoteMfiServer) {
-            remoteMfiServerInput?.setText(remoteMfiServer)
-        }
-        if (remoteMfiTokenInput?.text?.toString() != remoteMfiToken) {
-            remoteMfiTokenInput?.setText(remoteMfiToken)
-        }
-        updateMfiTargetFields()
-    }
-
-    private fun mfiTargetLabel(target: MfiTarget): String = when (target) {
-        MfiTarget.LOCAL -> getString(R.string.local_offline)
-        MfiTarget.USB_CH341 -> getString(R.string.usb_ch341)
-        MfiTarget.I2C -> getString(R.string.i2c)
-        MfiTarget.REMOTE -> getString(R.string.remote)
     }
 
     private fun buildIdentitySettingsSection(): View {
@@ -5473,27 +5328,8 @@ open class CarPlayHostActivity : ComponentActivity() {
         if (!visible) manualHotspotErrorView?.visibility = View.GONE
     }
 
-    private fun validateMfiSettings(): Boolean {
-        val error = when {
-            mfiTarget == MfiTarget.LOCAL && runCatching { DiPlayBootstrap.ensure(this, mfiTarget) }.isFailure ->
-                getString(R.string.setup_error_auth)
-            mfiTarget == MfiTarget.I2C && mfiI2cPath.isBlank() ->
-                getString(R.string.i2c_device_path_is_required)
-            mfiTarget == MfiTarget.REMOTE && remoteMfiServer.isBlank() ->
-                getString(R.string.remote_server_address_is_required)
-            mfiTarget == MfiTarget.REMOTE &&
-                !remoteMfiServer.trim().startsWith("http://") &&
-                !remoteMfiServer.trim().startsWith("https://") ->
-                getString(R.string.remote_server_address_must_start_with_http_or_https)
-            '\u0000' in mfiI2cPath -> getString(R.string.i2c_device_path_contains_u_0000)
-            '\u0000' in remoteMfiServer -> getString(R.string.remote_server_address_contains_u_0000)
-            '\u0000' in remoteMfiToken -> getString(R.string.remote_token_contains_u_0000)
-            else -> null
-        }
-        mfiErrorView?.text = error.orEmpty()
-        mfiErrorView?.visibility = if (error == null) View.GONE else View.VISIBLE
-        return error == null
-    }
+    private fun validateMfiSettings(): Boolean =
+        runCatching { DiPlayBootstrap.ensure(this) }.isSuccess
 
     private fun validateManualHotspotSettings(): Boolean {
         if (wirelessHotspotMode == WirelessHotspotMode.EXISTING_WIFI) {
@@ -6303,6 +6139,13 @@ open class CarPlayHostActivity : ComponentActivity() {
                 }
             }
 
+            override fun onDeviceInfo(session: AirPlaySession, info: AirPlayDeviceInfo) {
+                // The iPhone's SETUP names the connected phone; the startup page shows it as soon as it is known.
+                com.shilapi.xcertplay.bootstrap.ConnectionOrchestrator.onDeviceInfo(
+                    info.name, info.deviceId, info.wifiMac, info.model,
+                )
+            }
+
             override fun onSessionActive(session: AirPlaySession) {
                 runOnUiThread {
                     if (controllerGeneration != restartGeneration) {
@@ -6472,6 +6315,9 @@ open class CarPlayHostActivity : ComponentActivity() {
         controllerGeneration: Int,
     ): (CarPlayStatus) -> Unit = report@{ status ->
         if (controllerGeneration != restartGeneration) return@report
+        if (runtimeManaged) {
+            runCatching { com.shilapi.xcertplay.bootstrap.CarPlayConnectionRuntime.onControllerStatus(status) }
+        }
         if (status is CarPlayStatus.ControlEnded && activeAirPlaySession != null &&
             com.shilapi.xcertplay.pioneer.PioneerUsbPolicy.matchesDevice()) return@report
         if (status is CarPlayStatus.RunningControl || status is CarPlayStatus.RunningWireless) {
@@ -6512,7 +6358,9 @@ open class CarPlayHostActivity : ComponentActivity() {
                     if (startupFailureGeneration == controllerGeneration) return@report
                     startupFailureGeneration = controllerGeneration
                 }
-                reconnectAfterLoss(description, status.startupFailure, englishDescription, status.knownCause)
+                if (!runtimeManaged) {
+                    reconnectAfterLoss(description, status.startupFailure, englishDescription, status.knownCause)
+                }
             }
             else -> Unit
         }
@@ -6524,15 +6372,27 @@ open class CarPlayHostActivity : ComponentActivity() {
             CarPlayBackgroundSession.clear(snapshot.controller)
             return false
         }
+        if (controller === snapshot.controller && sink === snapshot.sink) return true
+        val runtimeOwned = CarPlayBackgroundSession.isOwner(
+            com.shilapi.xcertplay.bootstrap.CarPlayConnectionRuntime.ownerToken,
+        )
         // The sink's pacing is fixed when it is built; a session from before a Smooth video change (for
-        // example one whose reconnect stopped at a prerequisite) is stopped instead of adopted. Callers
-        // retry, and the next start matches this view.
+        // example one whose reconnect stopped at a prerequisite) must be rebuilt by its owner.
         if (!backgroundSessionMatchesView(snapshot.sink.videoPacingEnabled, smoothVideo)) {
             appendLog("Background session smooth video=${snapshot.sink.videoPacingEnabled} differs from this view; " +
                 "stopping it instead of adopting it")
-            CarPlayBackgroundSession.stop { mainHandler.post { if (!isDestroyed) maybeStartCarPlay() } }
+            if (runtimeOwned || runtimeManaged) {
+                runtimeManaged = true
+                com.shilapi.xcertplay.bootstrap.ConnectionOrchestrator.reconnect(
+                    "video_setting_changed",
+                    displaySize = snapshot.width to snapshot.height,
+                )
+            } else {
+                CarPlayBackgroundSession.stop { mainHandler.post { if (!isDestroyed) maybeStartCarPlay() } }
+            }
             return false
         }
+        if (runtimeOwned) runtimeManaged = true
         displayDiagnosticAttempt = DisplayDiagnosticSnapshot.currentAttempt(this)
         adbClusterConfigured = AdbClusterRouter.enabled(this) && snapshot.controller.configuredClusterSize() ==
             (DiLink4ClusterDisplay.STREAM_WIDTH to DiLink4ClusterDisplay.STREAM_HEIGHT)
@@ -6560,11 +6420,23 @@ open class CarPlayHostActivity : ComponentActivity() {
             showSidePanelGripHint()
         }
         MapMirrors.reapply()
-        CarPlayBackgroundSession.store(snapshot.controller, snapshot.sink, snapshot.width, snapshot.height,
-            this, snapshot.display) { completion ->
-            runOnUiThread {
-                shutdown(false, "DiPlay disconnect", completion)
-                finish()
+        if (runtimeOwned) {
+            // Keep the application owner stable across Host replacement and Activity destruction.
+            CarPlayBackgroundSession.updateViewForHost(
+                snapshot.controller,
+                snapshot.width,
+                snapshot.height,
+                snapshot.display,
+            )
+        } else {
+            // Legacy direct-owner path retained for component tests and tools that construct a
+            // session themselves; production sessions never take this branch.
+            CarPlayBackgroundSession.store(snapshot.controller, snapshot.sink, snapshot.width, snapshot.height,
+                this, snapshot.display) { completion ->
+                runOnUiThread {
+                    shutdown(false, "DiPlay disconnect", completion)
+                    finish()
+                }
             }
         }
         callPopupSessionReady = CarPlayBackgroundSession.callPopupReady
@@ -6581,6 +6453,9 @@ open class CarPlayHostActivity : ComponentActivity() {
         }
 
         connectionProgressPanel.bind(snapshot.controller.connectionProgress)
+        snapshot.controller.connectionProgress?.let {
+            com.shilapi.xcertplay.bootstrap.ConnectionOrchestrator.bindProgress(it)
+        }
         connectionAnalyticsProgress = snapshot.controller.connectionProgress
         val generation = restartGeneration
         snapshot.controller.attachUi(
@@ -6654,8 +6529,7 @@ open class CarPlayHostActivity : ComponentActivity() {
         startupRetryButton?.visibility = View.GONE
         val controllerGeneration = restartGeneration
         // Settings → Connection can change the target while this screen stays open (#696).
-        mfiTarget = AirPlayPersistence.loadMfiTarget(this)
-        runCatching { DiPlayBootstrap.ensure(this, mfiTarget) }
+        runCatching { DiPlayBootstrap.ensure(this) }
         // Persisted settings can be invalid (e.g. manual hotspot mode with a blank SSID); the
         // settings page validates them, but this screen must not crash when they were saved broken.
         val config = try {
@@ -6671,6 +6545,7 @@ open class CarPlayHostActivity : ComponentActivity() {
             return
         }
         val progress = connectionProgressPanel.begin(config)
+        com.shilapi.xcertplay.bootstrap.ConnectionOrchestrator.bindProgress(progress)
         connectionAnalyticsProgress = progress
         ConnectionAnalytics.attach(applicationContext, config, progress,
             if (intent.action == android.hardware.usb.UsbManager.ACTION_USB_DEVICE_ATTACHED) "usb_attach"
@@ -6712,7 +6587,7 @@ open class CarPlayHostActivity : ComponentActivity() {
                 "microphone=${airPlayConfig.microphone} " +
                 "location=${if (config.locationReportingEnabled) "enabled" else "disabled"}" +
                 "${if (config.identification.vehicleSpeedEnabled) "+wheel-speed" else ""} " +
-                "mfi=${mfiTargetLabel(config.mfiTarget)}" +
+                "mfi=local" +
                 if (config.transport == CarPlayTransport.WIRED) " usbCharging=${config.availableCurrentMilliAmps}mA" else "",
         )
         Log.i(
@@ -6724,7 +6599,7 @@ open class CarPlayHostActivity : ComponentActivity() {
                 "softwareHevc=${airPlayConfig.hevc && hevcSoftwareDecoderEnabled} " +
                 "microphone=${airPlayConfig.microphone} " +
                 "location=${config.locationReportingEnabled} " +
-                "mfi=${config.mfiTarget}",
+                "mfi=local",
         )
         val renderer = createMediaSink(
             videoWidth = airPlayConfig.main.widthPixels,
@@ -7178,6 +7053,9 @@ open class CarPlayHostActivity : ComponentActivity() {
 
     private fun maybeStartCarPlay() {
         if (shuttingDown.get() || pendingVehicleTeardown != null) return
+        // Runtime-owned sessions are replaced by the application owner; this Activity never creates
+        // or reconnects them. The backgroundSessionObserver adopts the replacement when stored.
+        if (runtimeManaged) return
         if (CarPlayBackgroundSession.hasSession() && !CarPlayBackgroundSession.isOwner(this)) {
             if (adoptBackgroundSession()) {
                 adoptRetries = 0
@@ -7383,6 +7261,24 @@ open class CarPlayHostActivity : ComponentActivity() {
     /** Full-stack fallback when an AirPlay-only reconnect is unavailable. */
     @JvmOverloads
     private fun restartCarPlay(reason: String, automaticRetry: Boolean = false, analyticsSource: String = "configuration_change") {
+        if (runtimeManaged) {
+            if (shuttingDown.get() || menuOpen || handshakeResetInProgress) return
+            appendLog("$reason; reconnecting through the application connection owner")
+            ConnectionAnalytics.restart(
+                applicationContext,
+                wirelessEnabled,
+                connectionAnalyticsProgress,
+                automaticRetry,
+                analyticsSource,
+            )
+            com.shilapi.xcertplay.bootstrap.ConnectionOrchestrator.reconnect(
+                analyticsSource,
+                if (wirelessEnabled) com.shilapi.xcertplay.orchestration.CarPlayTransport.WIRELESS
+                else com.shilapi.xcertplay.orchestration.CarPlayTransport.WIRED,
+                displaySize = activeDisplaySize?.let { it.width to it.height },
+            )
+            return
+        }
         if (!CarPlayBackgroundSession.isOwner(this)) return
         if (shuttingDown.get() || menuOpen || handshakeResetInProgress) return
         val size = activeDisplaySize ?: return
@@ -7503,7 +7399,14 @@ open class CarPlayHostActivity : ComponentActivity() {
 
     private fun showDiPlayHome(page: String = "home", wirelessAutoConnect: Boolean = false) {
         releaseCarPlayTouches()
-        val home = Intent(this, DiPlayActivity::class.java)
+        // The plain home destination is the new startup page; settings / update / recovery pages
+        // still live in DiPlayActivity until they are split out.
+        val destination = when {
+            page == "home" && !wirelessAutoConnect -> StartupActivity::class.java
+            page == "settings" -> SettingsActivity::class.java
+            else -> DiPlayActivity::class.java
+        }
+        val home = Intent(this, destination)
             .putExtra("page", page).addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
         if (wirelessAutoConnect) {
             home.putExtra(PhoneBluetoothReceiver.EXTRA_USB_DETACH_WIRELESS, PhoneBluetoothReceiver.launchToken)
@@ -7555,7 +7458,6 @@ open class CarPlayHostActivity : ComponentActivity() {
         disconnectSessionButton?.visibility =
             if (CarPlayBackgroundSession.hasSession()) View.VISIBLE else View.GONE
         safeAreaEditor?.visibility = View.GONE
-        syncMfiSettingsControls()
         updateManualHotspotFields()
         val iconStartedAt = System.nanoTime()
         updateAirPlayIconPreview()
@@ -7655,7 +7557,7 @@ open class CarPlayHostActivity : ComponentActivity() {
     private fun saveSettingsAndReconnect() {
         if (!menuOpen) return
         if (!validateMfiSettings()) {
-            showRejectedSetting(mfiErrorView, "MFi settings")
+            showRejectedSetting(null, "MFi settings")
             return
         }
         // Wi-Fi details the menu left alone are saved as they are. A driver on USB who never set up the
@@ -7722,7 +7624,7 @@ open class CarPlayHostActivity : ComponentActivity() {
             "$prefix; resolution " +
                 "${displayScalePercent}% with " +
                 (if (sessionHevc) "HEVC (H.265)" else "H.264") +
-                ", MFI ${mfiTargetLabel(mfiTarget)}" +
+                ", MFI local" +
                 ", Wi-Fi session ${hotspotModeLabel(wirelessHotspotMode)}",
         )
         val failure = failurePendingAfterMenu
@@ -7752,7 +7654,12 @@ open class CarPlayHostActivity : ComponentActivity() {
         if (!CarPlayBackgroundSession.hasSession()) return
         ManualDisconnectGate.mark()
         appendLog("Disconnect requested from settings")
-        // Return to DiPlay before the projection task tears down, like the home screen's Disconnect.
+        if (runtimeManaged) {
+            showDiPlayHome()
+            com.shilapi.xcertplay.bootstrap.ConnectionOrchestrator.disconnect()
+            return
+        }
+        // Legacy direct-owner path retained for component tests.
         showDiPlayHome()
         CarPlayBackgroundSession.stop()
     }
@@ -8600,10 +8507,7 @@ open class CarPlayHostActivity : ComponentActivity() {
 
     private fun CarPlayStatus.describe(res: Resources = resources): String = when (this) {
         CarPlayStatus.DiscoveringMfi -> res.getString(R.string.preparing_mfi_authentication)
-        CarPlayStatus.WaitingForMfi -> res.getString(R.string.waiting_for_mfi_coprocessor)
-        CarPlayStatus.RequestingMfiPermission -> res.getString(R.string.requesting_mfi_usb_permission)
         CarPlayStatus.MfiReady -> res.getString(R.string.mfi_authentication_ready)
-        CarPlayStatus.WaitingForSystemBoot -> res.getString(R.string.waiting_for_system_boot_completed)
         CarPlayStatus.StartingHotspot -> res.getString(if (wirelessHotspotMode == WirelessHotspotMode.EXISTING_WIFI)
             R.string.existing_wifi_attaching else R.string.starting_wireless_hotspot)
         is CarPlayStatus.HotspotReady ->
@@ -8765,6 +8669,12 @@ internal fun statusBarHiddenByAnotherWindow(display: CarPlaySessionDisplay, widt
 /** Process-local hand-off for keeping the CarPlay session alive while no Activity is visible. */
 internal object CarPlayBackgroundSession {
     @Volatile private var hostActivity: java.lang.ref.WeakReference<CarPlayHostActivity>? = null
+    private val observers = java.util.concurrent.CopyOnWriteArrayList<(Snapshot?) -> Unit>()
+    fun addObserver(observer: (Snapshot?) -> Unit) { observers.addIfAbsent(observer) }
+    fun removeObserver(observer: (Snapshot?) -> Unit) { observers.remove(observer) }
+    private fun notifyObservers(snapshot: Snapshot?) {
+        observers.forEach { runCatching { it(snapshot) } }
+    }
     fun markHost(activity: CarPlayHostActivity) { hostActivity = java.lang.ref.WeakReference(activity) }
     fun clearHost(activity: CarPlayHostActivity) { if (hostActivity?.get() === activity) hostActivity = null }
     fun hasHost(): Boolean = hostActivity?.get()?.let { !it.isFinishing && !it.isDestroyed } == true
@@ -8837,6 +8747,22 @@ internal object CarPlayBackgroundSession {
         this.width = width
         this.height = height
         this.display = display
+        notifyObservers(Snapshot(controller, sink, width, height, display))
+    }
+
+    /** A rendering Host attaches to an application-owned session without taking ownership. */
+    @Synchronized
+    fun updateViewForHost(
+        controller: CarPlayController,
+        width: Int,
+        height: Int,
+        display: CarPlaySessionDisplay,
+    ): Boolean {
+        if (this.controller !== controller) return false
+        this.width = width
+        this.height = height
+        this.display = display
+        return true
     }
 
     @Synchronized
@@ -8855,5 +8781,6 @@ internal object CarPlayBackgroundSession {
         width = 0
         height = 0
         display = null
+        notifyObservers(null)
     }
 }

@@ -4,6 +4,7 @@ import android.content.ContextWrapper
 import android.content.Intent
 import android.os.Bundle
 import android.os.Looper
+import com.shilapi.xcertplay.bootstrap.ConnectionOrchestrator
 import com.shilapi.xcertplay.orchestration.WirelessHotspotMode
 import org.junit.Assert.*
 import org.junit.Before
@@ -128,25 +129,44 @@ class LauncherIntentTest {
         assertEquals(0, stops)
     }
 
-    @Test fun bootStartWithoutASessionStaysOnHomeAndAutoConnectsOnlyWhenOn() {
+    @Test fun bootOnlyWakesTheProcessAndAutoConnectsWhenConfigured() {
         CarPlayBackgroundSession.clear()
         val app = RuntimeEnvironment.getApplication()
+        shadowOf(app).grantPermissions(
+            android.Manifest.permission.RECORD_AUDIO,
+            android.Manifest.permission.ACCESS_FINE_LOCATION,
+            android.Manifest.permission.ACCESS_COARSE_LOCATION,
+            android.Manifest.permission.BLUETOOTH_CONNECT,
+            android.Manifest.permission.NEARBY_WIFI_DEVICES,
+        )
         DiPlayPreferences.savePhone(app, "00:11:22:33:44:55", "Test iPhone")
         AirPlayPersistence.saveWirelessHotspotMode(app, WirelessHotspotMode.WIFI_P2P)
-        app.getSharedPreferences("diplay", 0).edit().putBoolean("notification_asked", true).commit()
-        for (autoConnect in listOf(false, true)) {
-            DiPlayPreferences.saveAutoConnect(app, autoConnect)
-            val home = Robolectric.buildActivity(DiPlayActivity::class.java, bootLaunch()).create()
-            val activity = home.get()
-            // Source-only test builds have no authentication assets; exercise the startup decision.
-            ReflectionHelpers.setField(activity, "setupError", null)
-            home.start().resume()
-            shadowOf(Looper.getMainLooper()).idle()
-            assertFalse(activity.isFinishing)
-            assertEquals("home", ReflectionHelpers.getField<String>(activity, "page"))
-            assertEquals("autoConnect=$autoConnect", if (autoConnect) CarPlayHostActivity::class.java.name else null,
-                shadowOf(activity).nextStartedActivity?.component?.className)
-            home.pause().stop().destroy()
+        AirPlayPersistence.saveAutoStartOnBoot(app, true)
+        var started = 0
+        ConnectionOrchestrator.uninstallForTest()
+        ConnectionOrchestrator.runtimeStarter = { _, _, _, _ -> started += 1; true }
+        ConnectionOrchestrator.install(app)
+        while (shadowOf(app).nextStartedActivity != null) { /* drop anything left by earlier tests */ }
+        try {
+            // auto-connect off: the boot receiver only shows the startup page.
+            DiPlayPreferences.saveAutoConnect(app, false)
+            val shown = mutableListOf<Intent>()
+            val context = object : ContextWrapper(app) {
+                override fun startActivity(intent: Intent) { shown += intent }
+            }
+            BootReceiver.resetForTest()
+            BootReceiver().onReceive(context, Intent(Intent.ACTION_BOOT_COMPLETED))
+            assertEquals(StartupActivity::class.java.name, shown.single().component?.className)
+            assertNull(shadowOf(app).nextStartedActivity)
+            // auto-connect on: the orchestrator starts the connection straight away (host opens).
+            DiPlayPreferences.saveAutoConnect(app, true)
+            BootReceiver.resetForTest()
+            BootReceiver().onReceive(context, Intent(Intent.ACTION_BOOT_COMPLETED))
+            assertEquals(1, shown.size)
+            assertEquals(1, started)
+            assertNull("the connection owner starts before any Activity opens", shadowOf(app).nextStartedActivity)
+        } finally {
+            ConnectionOrchestrator.uninstallForTest()
         }
     }
 }

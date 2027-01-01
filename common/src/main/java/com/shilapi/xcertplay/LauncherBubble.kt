@@ -303,12 +303,12 @@ internal object LauncherBubble {
         return state.importance <= ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND
     }
 
-    /** CarPlay when a session is up, the settings screen otherwise. */
+    /** CarPlay when a session is up, the startup page otherwise. */
     private fun openCarPlay(context: Context) {
         val target = if (CarPlayGlance.snapshot().connected) {
             CarPlayScreen.target(context)
         } else {
-            DiPlayActivity::class.java
+            StartupActivity::class.java
         }
         val intent = Intent(context, target).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         runCatching { context.startActivity(intent) }

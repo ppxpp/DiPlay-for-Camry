@@ -5,6 +5,8 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
+import com.shilapi.xcertplay.analytics.ConnectionAnalytics
+import com.shilapi.xcertplay.bootstrap.ConnectionOrchestrator
 import com.shilapi.xcertplay.pioneer.PioneerUsbLaunchPolicy
 import org.junit.Assert.*
 import org.junit.Test
@@ -49,40 +51,49 @@ class PioneerUsbAttachReceiverTest {
     }
 
     @Test fun receiverStartsExistingHostWithoutUsbPermissionButRejectsStaleOrOtherDevices() {
+        shadowOf(app).grantPermissions(android.Manifest.permission.RECORD_AUDIO)
         pioneer()
         PioneerUsbLaunchPolicy.rootReady(app)
+        var starts = 0
+        var startedTransport: com.shilapi.xcertplay.orchestration.CarPlayTransport? = null
+        ConnectionOrchestrator.runtimeStarter = { _, transport, _, _ -> starts += 1; startedTransport = transport; true }
+        ConnectionOrchestrator.install(app)
+        while (shadowOf(app).nextStartedActivity != null) { /* drop anything left by earlier tests */ }
         DiPlayPreferences.saveAutoConnect(app, true)
         val usb = app.getSystemService(UsbManager::class.java)
         val phone = device(0x05ac, "/dev/bus/usb/001/002")
         val broadcast = Intent(UsbManager.ACTION_USB_DEVICE_ATTACHED).putExtra(UsbManager.EXTRA_DEVICE, phone)
         val entry = PioneerUsbAttachReceiver()
         entry.onReceive(app, broadcast)
-        assertNull(shadowOf(app).nextStartedActivity)
+        assertEquals(0, starts)
         shadowOf(usb).addOrUpdateUsbDevice(phone, false)
         entry.onReceive(app, broadcast)
-        val launched = shadowOf(app).nextStartedActivity
-        assertEquals(ComponentName(app, CarPlayHostActivity::class.java), launched.component)
-        assertEquals(UsbManager.ACTION_USB_DEVICE_ATTACHED, launched.action)
+        assertEquals(1, starts)
+        assertEquals(com.shilapi.xcertplay.orchestration.CarPlayTransport.WIRED, startedTransport)
         assertFalse(usb.hasPermission(phone))
         val other = device(0x1a86, "/dev/bus/usb/001/003")
         shadowOf(usb).addOrUpdateUsbDevice(other, true)
         entry.onReceive(app, Intent(UsbManager.ACTION_USB_DEVICE_ATTACHED).putExtra(UsbManager.EXTRA_DEVICE, other))
-        assertNull(shadowOf(app).nextStartedActivity)
+        assertEquals(1, starts)
         shadowOf(usb).removeUsbDevice(phone)
         entry.onReceive(app, broadcast)
-        assertNull(shadowOf(app).nextStartedActivity)
+        assertEquals(1, starts)
     }
 
     @Test fun receiverSkipsLaunchWhenAutoConnectIsDisabled() {
         pioneer()
         PioneerUsbLaunchPolicy.rootReady(app)
+        var starts = 0
+        ConnectionOrchestrator.runtimeStarter = { _, _, _, _ -> starts += 1; true }
+        ConnectionOrchestrator.install(app)
+        while (shadowOf(app).nextStartedActivity != null) { /* drop anything left by earlier tests */ }
         DiPlayPreferences.saveAutoConnect(app, false)
         val usb = app.getSystemService(UsbManager::class.java)
         val phone = device(0x05ac, "/dev/bus/usb/001/002")
         shadowOf(usb).addOrUpdateUsbDevice(phone, false)
         val entry = PioneerUsbAttachReceiver()
         entry.onReceive(app, Intent(UsbManager.ACTION_USB_DEVICE_ATTACHED).putExtra(UsbManager.EXTRA_DEVICE, phone))
-        assertNull(shadowOf(app).nextStartedActivity)
+        assertEquals(0, starts)
     }
 
     private fun device(vendor: Int, node: String): UsbDevice = ReflectionHelpers.newInstance(UsbDevice::class.java).apply {

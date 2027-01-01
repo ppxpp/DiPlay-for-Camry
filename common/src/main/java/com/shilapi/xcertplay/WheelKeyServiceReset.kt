@@ -120,7 +120,7 @@ internal object WheelKeyServiceReset {
             "( ${UsbPermissionSetup.command(UsbPermissionSetup.Permission.ACCESSIBILITY, packageName)} )"
                 .takeIf { keepUsbConfirm },
             "am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER " +
-                "-n $packageName/${DiPlayActivity::class.java.name}",
+                "-n $packageName/${DiPlayLauncherActivity::class.java.name}",
         ).joinToString("; ")
         return "{ setsid nohup sh -c ${quote(script)} </dev/null >/dev/null 2>&1 & sleep 1; }"
     }

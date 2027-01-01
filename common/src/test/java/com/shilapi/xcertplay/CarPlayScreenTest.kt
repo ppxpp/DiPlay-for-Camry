@@ -1,5 +1,6 @@
 package com.shilapi.xcertplay
 
+import com.shilapi.xcertplay.bootstrap.ConnectionOrchestrator
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -49,6 +50,7 @@ class CarPlayScreenTest {
         app.getSharedPreferences("diplay", Context.MODE_PRIVATE).edit().clear().commit()
         CarPlayBackgroundSession.clear()
         ReflectionHelpers.setField(CarPlayScreen, "open", null)
+        ConnectionOrchestrator.uninstallForTest()
         AirPlayPersistence.overlaySettingsListener = null
     }
 

@@ -1,12 +1,12 @@
 package com.shilapi.xcertplay
 
+import com.shilapi.xcertplay.bootstrap.ConnectionOrchestrator
 import android.Manifest
 import android.app.Application
 import android.content.pm.PackageManager
 import android.os.Looper
 import android.widget.TextView
 import com.shilapi.xcertplay.host.R
-import com.shilapi.xcertplay.orchestration.MfiTarget
 import com.shilapi.xcertplay.orchestration.WirelessHotspotMode
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -26,6 +26,7 @@ import java.io.File
 
 /** What the CarPlay screen says once the permissions a wireless start needs are refused (#290). */
 @RunWith(RobolectricTestRunner::class)
+@Config(shadows = [ShadowDiPlayBootstrap::class])
 class WirelessPermissionRefusalTest {
     private val context: Application = RuntimeEnvironment.getApplication()
     private var controller: ActivityController<CarPlayHostActivity>? = null
@@ -40,10 +41,9 @@ class WirelessPermissionRefusalTest {
         // A session another test left behind would be adopted instead of asking for permissions.
         CarPlayBackgroundSession.clear()
         context.getSharedPreferences("xcertplay_airplay", 0).edit().clear().commit()
+        ConnectionOrchestrator.uninstallForTest()
         AirPlayPersistence.saveWirelessEnabled(context, true)
         AirPlayPersistence.saveWirelessHotspotMode(context, WirelessHotspotMode.WIFI_P2P)
-        // Not the built-in identity, which needs the private assets of a real build.
-        AirPlayPersistence.saveMfiTarget(context, MfiTarget.USB_CH341)
         shadowOf(context).grantPermissions(Manifest.permission.RECORD_AUDIO)
         shadowOf(context).denyPermissions(*wireless.toTypedArray())
     }

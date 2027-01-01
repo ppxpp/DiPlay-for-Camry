@@ -99,7 +99,6 @@ import com.shilapi.xcertplay.network.WifiP2pChannels
 import com.shilapi.xcertplay.orchestration.ManualHotspotProvisioning
 import com.shilapi.xcertplay.orchestration.ManualHotspotSecurity
 import com.shilapi.xcertplay.orchestration.ManualHotspotValidation
-import com.shilapi.xcertplay.orchestration.MfiTarget
 import com.shilapi.xcertplay.orchestration.WirelessHotspotMode
 import com.shilapi.xcertplay.settings.SettingsTheme
 import com.shilapi.xcertplay.settings.SettingsWidgets
@@ -214,7 +213,14 @@ internal object SettingsInformationArchitecture {
 private const val UPSTREAM_DIPLAY_VERSION = "0.2.23"
 
 /** DiAuto's visual language, with a connection flow for an independent CarPlay receiver. */
-class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
+open class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
+    /**
+     * True when this activity is only the settings host: back at the top of settings finishes
+     * instead of returning to the retired home page, and no connection or hotspot is started.
+     */
+    protected open val settingsHost: Boolean
+        get() = intent?.getBooleanExtra(EXTRA_SETTINGS_HOST, false) == true
+
     private val handler = Handler(Looper.getMainLooper())
     private var appNight = true
     override val currentAppNight: Boolean get() = appNight
@@ -479,7 +485,7 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
         com.shilapi.xcertplay.pioneer.CamryDayNight.start()
         com.shilapi.xcertplay.pioneer.CamryApplicationDefaults.applyOnce(applicationContext)
         disclaimerAcknowledged = savedInstanceState?.getBoolean("disclaimer_ack") ?: false
-        if (isLauncherIntent(intent) && !disclaimerAcknowledged && !Disclaimer.acceptedForCurrentVersion(this)) {
+        if (isLauncherIntent(intent) && !disclaimerAcknowledged && !Disclaimer.launchGatePassed(this)) {
             page = "disclaimer"
             render()
             onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
@@ -518,7 +524,7 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
             }
         }
         applyWindowAppearance()
-        setupError = runCatching { DiPlayBootstrap.ensure(this, AirPlayPersistence.loadMfiTarget(this)) }.exceptionOrNull()?.let {
+        setupError = runCatching { DiPlayBootstrap.ensure(this) }.exceptionOrNull()?.let {
             android.util.Log.e("DiPlaySetup", "CarPlay authentication could not be loaded", it)
             getString(R.string.setup_error_auth)
         }
@@ -527,6 +533,8 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
         analyticsDetailsExpanded = savedInstanceState?.getBoolean("analytics_details_expanded") ?: false
         settingsCategory = savedInstanceState?.getString("settings_category")
             ?.let { runCatching { SettingsCategory.valueOf(it) }.getOrNull() }
+            ?: intent.getStringExtra("category")
+                ?.let { runCatching { SettingsCategory.valueOf(it) }.getOrNull() }
             ?: SettingsCategory.OVERVIEW
         connectionSettingsReturnCategory = savedInstanceState?.getString("connection_settings_return_category")
             ?.let { runCatching { SettingsCategory.valueOf(it) }.getOrNull() }
@@ -580,7 +588,7 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
         com.shilapi.xcertplay.pioneer.PioneerDebugRuntime.log(this,
             "UI_ROUTE home new-intent action=${intent.action} page=${intent.getStringExtra("page")} session=${CarPlayBackgroundSession.hasSession()} host=${CarPlayBackgroundSession.hasHost()}")
         // A re-tap on the launcher icon before consent still has to pass the gate, not resume projection.
-        if (isLauncherIntent(intent) && !disclaimerAcknowledged && !Disclaimer.acceptedForCurrentVersion(this)) {
+        if (isLauncherIntent(intent) && !disclaimerAcknowledged && !Disclaimer.launchGatePassed(this)) {
             page = "disclaimer"; render(); return
         }
         // Generic launches can be the OEM launcher, our delayed boot request, or an
@@ -1014,38 +1022,18 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
             (page == "home" || page == "settings" || page == "connection" || page == "setup")) render()
         startAppearanceUpdates()
         pausedForAdbSwitchChange = false
-        recordCamryBootDraw()
         if (initialLaunch) {
             initialLaunch = false
-            startCarHotspotOnLaunch()
-            // Held for a few seconds at most, and only on a car that proved to need the restart.
-            val held = page == "home" && WheelKeyServiceReset.restartAfterBoot(this, ::homeInFront, ::connectAfterHold)
-            if (!held) connectOnLaunch()
+            if (!settingsHost) {
+                startCarHotspotOnLaunch()
+                // Held for a few seconds at most, and only on a car that proved to need the restart.
+                val held = page == "home" && WheelKeyServiceReset.restartAfterBoot(this, ::homeInFront, ::connectAfterHold)
+                if (!held) connectOnLaunch()
+            }
         }
         FeedbackScheduler.schedule(this)
         refreshFeedbackBadges()
         askCoveredQuestionAgain()
-    }
-    private fun recordCamryBootDraw() {
-        val gate = intent.getLongExtra(BootReceiver.GATE_OPENED_AT, -1)
-        if (gate < 0) return
-        intent.removeExtra(BootReceiver.GATE_OPENED_AT)
-        val decor = window.decorView
-        val observer = decor.viewTreeObserver
-        val listener = object : android.view.ViewTreeObserver.OnDrawListener {
-            private var recorded = false
-            override fun onDraw() {
-                if (recorded) return
-                recorded = true
-                val drawn = android.os.SystemClock.elapsedRealtime()
-                decor.post {
-                    if (observer.isAlive) observer.removeOnDrawListener(this)
-                    com.shilapi.xcertplay.pioneer.PioneerDebugRuntime.log(applicationContext,
-                        "CAMRY_WIRELESS phase=BOOT_FIRST_DRAW monoMs=$drawn gateMonoMs=$gate elapsedMs=${drawn - gate}")
-                }
-            }
-        }
-        observer.addOnDrawListener(listener)
     }
     /**
      * Settings → Connection → "Turn on Bluetooth automatically" (#918). A connection start does this too, but the
@@ -1384,6 +1372,10 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
                 settingsCategory = SettingsCategory.OVERVIEW
             }
             else -> {
+                if (settingsHost) {
+                    finish()
+                    return
+                }
                 page = "home"
                 connectionSettingsReturnCategory = null
             }
@@ -2400,12 +2392,6 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
             updateStatus()
             card.addView(status)
             card.addView(space(12))
-            toggle(card, getString(R.string.settings_camry_wait_for_boot_completed),
-                getString(R.string.settings_camry_wait_for_boot_completed_description),
-                AirPlayPersistence.loadWaitForBootCompleted(this)) { wait ->
-                AirPlayPersistence.saveWaitForBootCompleted(this, wait)
-                markReconnectNeeded()
-            }
             // Head-unit-specific controls are spread flat in this card: on this page Camry already
             // means this Pioneer head unit, so they need no separate Pioneer card.
             card.addView(space(12))
@@ -2661,24 +2647,6 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
             getString(R.string.connection_setup), R.drawable.ic_dp_connection) { card ->
             card.addView(label(getString(R.string.choose_how_to_connect_follow_the_setup_steps_and_save_your), 16, MUTED))
             card.addView(button(getString(R.string.open_connection_setup), false, ::openConnectionSetupFromSettings), matchButton(12, 60))
-            // Also here, not only in the CarPlay menu: with the CH341 removed CarPlay cannot connect,
-            // so that menu could not be reached to switch back (#696).
-            val mfiTargets = listOf(MfiTarget.LOCAL, MfiTarget.USB_CH341)
-            val storedMfiTarget = AirPlayPersistence.loadMfiTarget(this)
-            if (storedMfiTarget in mfiTargets) {
-                choice(card, getString(R.string.mfi_certificate_signing_target), listOf(
-                    getString(R.string.local_offline),
-                    getString(R.string.usb_ch341),
-                ), mfiTargets.indexOf(storedMfiTarget)) { index ->
-                    val target = mfiTargets[index]
-                    AirPlayPersistence.saveMfiTarget(this, target)
-                    setupError = runCatching { DiPlayBootstrap.ensure(this, target) }.exceptionOrNull()?.let {
-                        android.util.Log.e("DiPlaySetup", "CarPlay authentication could not be loaded", it)
-                        getString(R.string.setup_error_auth)
-                    }
-                }
-                card.addView(label(getString(R.string.settings_mfi_target_description), 14, MUTED))
-            }
         }
         filteredSection(content, SettingsSection.DIAGNOSTICS,
             getString(R.string.diagnostics), R.drawable.ic_dp_diagnostics) { card ->
@@ -9396,6 +9364,7 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
 
         // Any app can start this exported activity, so an intent may only open pages that do nothing on their own.
         // "backup" is absent: it starts a network server and only a driver tap may open it.
+        internal const val EXTRA_SETTINGS_HOST = "com.shilapi.xcertplay.SETTINGS_HOST"
         private val INTENT_PAGES = setOf("home", "settings", "connection", "setup", "wireless-recovery")
 
         private fun requestedPage(intent: Intent): String? = intent.getStringExtra("page")?.takeIf { it in INTENT_PAGES }

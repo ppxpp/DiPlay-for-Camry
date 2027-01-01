@@ -6,11 +6,13 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
 import android.os.Looper
-import com.shilapi.xcertplay.orchestration.MfiTarget
+import com.shilapi.xcertplay.analytics.ConnectionAnalytics
+import com.shilapi.xcertplay.bootstrap.ConnectionOrchestrator
 import com.shilapi.xcertplay.orchestration.WirelessHotspotMode
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -27,7 +29,7 @@ import org.robolectric.util.ReflectionHelpers
 
 /** DiPlayActivity is exported, so any app can send it extras. */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [28], qualifiers = "en", manifest = Config.NONE)
+@Config(sdk = [28], qualifiers = "en", manifest = Config.NONE, shadows = [ShadowDiPlayBootstrap::class])
 @LooperMode(LooperMode.Mode.PAUSED)
 class ExternalIntentExtrasTest {
     private val app get() = RuntimeEnvironment.getApplication()
@@ -39,11 +41,14 @@ class ExternalIntentExtrasTest {
         app.getSharedPreferences("xcertplay_airplay", 0).edit().clear().commit()
         app.getSharedPreferences("diplay_phone_wake", Context.MODE_PRIVATE).edit().clear().commit()
         CarPlayBackgroundSession.clear()
+        ConnectionOrchestrator.install(app)
+        while (shadowOf(app).nextStartedActivity != null) { /* drop anything left by earlier tests */ }
     }
 
     @After fun cleanup() {
         controllers.forEach { runCatching { it.pause().stop().destroy() } }
         CarPlayBackgroundSession.clear()
+        ConnectionOrchestrator.uninstallForTest()
     }
 
     private fun open(intent: Intent): ActivityController<DiPlayActivity> {
@@ -102,6 +107,11 @@ class ExternalIntentExtrasTest {
     }
 
     private fun enableBluetoothWake() {
+        shadowOf(app).grantPermissions(
+            android.Manifest.permission.RECORD_AUDIO,
+            android.Manifest.permission.ACCESS_FINE_LOCATION,
+            android.Manifest.permission.ACCESS_COARSE_LOCATION,
+        )
         DiPlayPreferences.saveConnectOnPhoneBluetooth(app, true)
         DiPlayPreferences.savePhone(app, phone, "iPhone")
         AirPlayPersistence.saveWirelessHotspotMode(app, WirelessHotspotMode.WIFI_P2P)
@@ -137,42 +147,45 @@ class ExternalIntentExtrasTest {
         assertTrue("the receiver's own launch no longer connects", startedCarPlay(controller.get()))
     }
 
-    private fun receiverLaunch(): Intent {
-        val launches = mutableListOf<Intent>()
-        val context = object : ContextWrapper(app) {
-            override fun startActivity(intent: Intent) { launches += intent }
-        }
-        val device = BluetoothAdapter.getDefaultAdapter().getRemoteDevice(phone)
-        PhoneBluetoothReceiver().onReceive(context,
-            Intent(BluetoothDevice.ACTION_ACL_CONNECTED).putExtra(BluetoothDevice.EXTRA_DEVICE, device))
-        return launches.single()
-    }
-
     /** A cold start runs onCreate with the launch intent, the usual case for the real wake. */
     private fun coldStart(intent: Intent): DiPlayActivity {
         val controller = Robolectric.buildActivity(DiPlayActivity::class.java, intent)
         controllers += controller
-        // Source-only test builds have no authentication assets; a remote target skips loading them.
-        AirPlayPersistence.saveMfiTarget(app, MfiTarget.REMOTE)
         controller.create()
         return controller.get()
     }
 
-    @Test fun coldStartFromTheReceiverConnects() {
+    @Test fun bluetoothReceiverWakesTheOrchestratorAndTheHostOpensWhenReady() {
         enableBluetoothWake()
-        val activity = coldStart(receiverLaunch())
-        assertTrue("the receiver's cold start no longer connects", startedCarPlay(activity))
+        var startedSource: String? = null
+        ConnectionOrchestrator.runtimeStarter = { _, _, source, _ ->
+            startedSource = source
+            true
+        }
+        val device = BluetoothAdapter.getDefaultAdapter().getRemoteDevice(phone)
+        PhoneBluetoothReceiver().onReceive(app,
+            Intent(BluetoothDevice.ACTION_ACL_CONNECTED).putExtra(BluetoothDevice.EXTRA_DEVICE, device))
+        assertEquals("bluetooth_auto", startedSource)
+        // The receiver only wakes the background owner, which opens the Host once the session is live.
+        assertNull(shadowOf(app).nextStartedActivity)
+        ConnectionOrchestrator.onConnectionReady()
+        shadowOf(Looper.getMainLooper()).idle()
+        val launch = shadowOf(app).nextStartedActivity
+        assertNotNull("the background owner must open the host when ready", launch)
+        assertEquals(CarPlayHostActivity::class.java.name, launch.component?.className)
     }
 
     @Test fun coldStartWithAnotherProcessesTokenDoesNotConnect() {
         enableBluetoothWake()
-        val stale = receiverLaunch().putExtra(PhoneBluetoothReceiver.EXTRA_AUTO_CONNECT, "00000000-0000-0000-0000-000000000000")
+        val stale = Intent(app, DiPlayActivity::class.java)
+            .putExtra(PhoneBluetoothReceiver.EXTRA_AUTO_CONNECT, "00000000-0000-0000-0000-000000000000")
         assertFalse(startedCarPlay(coldStart(stale)))
     }
 
     @Test fun newIntentWithAnotherProcessesTokenDoesNotConnect() {
         enableBluetoothWake()
-        val stale = receiverLaunch().putExtra(PhoneBluetoothReceiver.EXTRA_AUTO_CONNECT, "00000000-0000-0000-0000-000000000000")
+        val stale = Intent(app, DiPlayActivity::class.java)
+            .putExtra(PhoneBluetoothReceiver.EXTRA_AUTO_CONNECT, "00000000-0000-0000-0000-000000000000")
         val controller = open(Intent(app, DiPlayActivity::class.java))
         controller.newIntent(stale)
         assertFalse(startedCarPlay(controller.get()))

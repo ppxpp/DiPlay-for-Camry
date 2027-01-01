@@ -32,6 +32,7 @@ class WheelKeyServiceResetTest {
     private var listed = true
 
     @Before fun setUp() {
+        BootReceiver.resetForTest()
         prefs.edit().clear().commit()
         Settings.Secure.putString(context.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES, "")
         WheelKeyServiceReset.resetForTest()
@@ -279,6 +280,6 @@ class WheelKeyServiceResetTest {
 
     private companion object {
         const val AM_START = "am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER " +
-            "-n com.shihab.diplay/com.shilapi.xcertplay.DiPlayActivity"
+            "-n com.shihab.diplay/com.shilapi.xcertplay.DiPlayLauncherActivity"
     }
 }

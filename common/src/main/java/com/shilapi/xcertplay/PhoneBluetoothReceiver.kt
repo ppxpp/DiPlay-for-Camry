@@ -1,16 +1,17 @@
 package com.shilapi.xcertplay
 
-import android.Manifest
 import android.bluetooth.BluetoothDevice
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.os.Build
-import android.os.SystemClock
-import android.util.Log
+import com.shilapi.xcertplay.bootstrap.ConnectionOrchestrator
 
-/** Optional Bluetooth wake-up path for the iPhone the user selected in connection setup. */
+/**
+ * Bluetooth wake-up path. It only reports "the phone's Bluetooth joined the car" to the
+ * orchestrator; whether that starts a connection (enabled, selected iPhone, permission, dedupe)
+ * is decided there.
+ */
 class PhoneBluetoothReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != BluetoothDevice.ACTION_ACL_CONNECTED) return
@@ -22,41 +23,10 @@ class PhoneBluetoothReceiver : BroadcastReceiver() {
         } ?: return
         val address = runCatching { device.address }.getOrNull() ?: return
         // Any phone that joins the car's Bluetooth this boot counts as present for the boot picker,
-        // even when the wake-up path below is disabled or it is not the selected iPhone.
+        // even when the wake-up path is disabled or it is not the selected iPhone.
         runCatching { DiPlayPreferences.recordAclSeenThisBoot(context, address) }
-        if (!DiPlayPreferences.connectOnPhoneBluetooth(context) ||
-            CarPlayBackgroundSession.hasProjection()) return
-        val selected = DiPlayPreferences.phoneAddress(context)
-        val pioneer = com.shilapi.xcertplay.pioneer.CamryAdaptation.enabled(context)
-        if (selected == null && !pioneer) return
-        if (Build.VERSION.SDK_INT >= 31 &&
-            context.checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) return
-        if (!pioneer && !address.equals(selected, ignoreCase = true)) return
-
-        // The car can send several ACL events during one wake-up. Commit before launching so
-        // another receiver instance cannot open a second connection from the same event burst.
-        val prefs = context.getSharedPreferences("diplay_phone_wake", Context.MODE_PRIVATE)
-        val now = SystemClock.elapsedRealtime()
-        val previous = prefs.getLong("last_launch_elapsed", 0)
-        // elapsedRealtime restarts at boot. Never compare a saved timestamp from another
-        // process/boot with this boot's clock, even when the two values happen to be close.
-        if (prefs.getString("launch_process", null) == deduplicationProcess &&
-            prefs.contains("last_launch_elapsed") && now >= previous && now - previous < 15_000) return
-        prefs.edit().putLong("last_launch_elapsed", now)
-            .putString("launch_process", deduplicationProcess).apply()
-        PhoneWakeDiagnostics.record(context, "matched")
-        val launch = Intent(context, DiPlayActivity::class.java).apply {
-            putExtra(EXTRA_AUTO_CONNECT, launchToken)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-        }
-        runCatching { context.startActivity(launch) }
-            .onSuccess { PhoneWakeDiagnostics.record(context, "startActivity-returned") }
-            .onFailure { error ->
-                // A rejected activity launch must not suppress the next real ACL event.
-                prefs.edit().remove("last_launch_elapsed").remove("launch_process").apply()
-                PhoneWakeDiagnostics.record(context, "failed", error)
-                Log.w("DiPlayPhoneWake", "Bluetooth wake launch failed: ${error.javaClass.simpleName}")
-            }
+        val started = ConnectionOrchestrator.onWake(ConnectionOrchestrator.WakeSource.BLUETOOTH_ACL, address)
+        if (started) PhoneWakeDiagnostics.record(context, "matched")
     }
 
     companion object {
@@ -64,7 +34,6 @@ class PhoneBluetoothReceiver : BroadcastReceiver() {
 
         /** USB-detach wired->wireless handoff: land on home and reconnect wireless automatically. */
         const val EXTRA_USB_DETACH_WIRELESS = "com.shihab.diplay.USB_DETACH_WIRELESS_AUTO_CONNECT"
-        private val deduplicationProcess: String = java.util.UUID.randomUUID().toString()
 
         /** DiPlayActivity is exported. Only this process knows the token, so only its own launch can connect. */
         internal val launchToken: String = java.util.UUID.randomUUID().toString()

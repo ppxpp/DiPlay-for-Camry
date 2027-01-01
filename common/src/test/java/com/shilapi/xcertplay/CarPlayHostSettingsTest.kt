@@ -66,7 +66,7 @@ import org.robolectric.annotation.LooperMode
 import org.robolectric.android.util.concurrent.PausedExecutorService
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [29])
+@Config(sdk = [29], shadows = [ShadowDiPlayBootstrap::class])
 @LooperMode(LooperMode.Mode.PAUSED)
 class CarPlayHostSettingsTest {
     private lateinit var activity: CarPlayHostActivity
@@ -88,7 +88,6 @@ class CarPlayHostSettingsTest {
         CarPlayBackgroundSession::class.java.getDeclaredField("owner").apply { isAccessible = true }
             .set(CarPlayBackgroundSession, activity)
         DiPlayPreferences.saveAutoConnect(activity, true)
-        AirPlayPersistence.saveMfiTarget(activity, MfiTarget.USB_CH341)
         AirPlayPersistence.saveWirelessHotspotMode(activity, WirelessHotspotMode.WIFI_P2P)
         invoke("loadPersistedSettings")
         activity.setContentView(invoke("buildContentView") as View)
@@ -153,7 +152,7 @@ class CarPlayHostSettingsTest {
         button.performClick()
 
         val started = shadowOf(activity).nextStartedActivity
-        assertEquals(DiPlayActivity::class.java.name, started.component?.className)
+        assertEquals(StartupActivity::class.java.name, started.component?.className)
         assertEquals("home", started.getStringExtra("page"))
         assertTrue(CarPlayBackgroundSession.hasSession())
     }
@@ -798,8 +797,7 @@ class CarPlayHostSettingsTest {
         assertSame(controller, field("controller"))
         assertEquals(0, field("restartGeneration"))
         val intent = shadowOf(activity).nextStartedActivity
-        assertEquals(DiPlayActivity::class.java.name, intent.component!!.className)
-        assertEquals("settings", intent.getStringExtra("page"))
+        assertEquals(SettingsActivity::class.java.name, intent.component!!.className)
     }
 
     @Test fun leavingWithoutAPendingEditDoesNotAsk() {
@@ -808,7 +806,7 @@ class CarPlayHostSettingsTest {
         fullSettingsButton().performClick()
         assertNull(ShadowAlertDialog.getLatestAlertDialog())
         assertFalse(field("menuOpen") as Boolean)
-        assertEquals(DiPlayActivity::class.java.name,
+        assertEquals(SettingsActivity::class.java.name,
             shadowOf(activity).nextStartedActivity.component!!.className)
     }
 
@@ -849,11 +847,9 @@ class CarPlayHostSettingsTest {
         attachController()
         invoke("openSettingsMenu")
         fullSettingsButton().performClick()
-        AirPlayPersistence.saveMfiTarget(activity, MfiTarget.LOCAL)
         AirPlayPersistence.saveWirelessHotspotMode(activity, WirelessHotspotMode.MANUAL)
         AirPlayPersistence.saveManualHotspotSsid(activity, "Updated in full settings")
         invoke("onResume")
-        assertEquals(MfiTarget.LOCAL, field("mfiTarget"))
         assertEquals(WirelessHotspotMode.MANUAL, field("wirelessHotspotMode"))
         assertEquals("Updated in full settings", field("manualHotspotSsid"))
     }
@@ -1202,14 +1198,11 @@ class CarPlayHostSettingsTest {
         invoke("openSettingsMenu")
         setField("wirelessHotspotMode", WirelessHotspotMode.MANUAL)
         setField("manualHotspotSsid", "Draft hotspot")
-        setField("mfiTarget", MfiTarget.LOCAL)
         invoke("onResume")
         assertEquals(WirelessHotspotMode.MANUAL, field("wirelessHotspotMode"))
         assertEquals("Draft hotspot", field("manualHotspotSsid"))
-        assertEquals(MfiTarget.LOCAL, field("mfiTarget"))
         invoke("cancelSettingsEdits")
         assertEquals(WirelessHotspotMode.WIFI_P2P, field("wirelessHotspotMode"))
-        assertEquals(MfiTarget.USB_CH341, field("mfiTarget"))
     }
 
     @Test fun lightAppearanceRepaintsAnOpenMenuWithoutLosingDraftState() {
@@ -1441,49 +1434,6 @@ class CarPlayHostSettingsTest {
         invoke("cancelSettingsEdits")
         assertSame(controller, field("controller"))
         assertEquals(0, field("restartGeneration"))
-    }
-
-    @Test fun authenticationChoicesOnlyExposeLocalAndCh341() {
-        invoke("openSettingsMenu")
-        val options = views(menu()).filterIsInstance<RadioButton>().filter { it.tag is MfiTarget }.toList()
-        assertEquals(listOf(MfiTarget.LOCAL, MfiTarget.USB_CH341), options.map { it.tag })
-        options.first().performClick()
-        invoke("cancelSettingsEdits")
-        assertEquals(MfiTarget.USB_CH341, AirPlayPersistence.loadMfiTarget(activity))
-        assertEquals(MfiTarget.USB_CH341, field("mfiTarget"))
-    }
-
-    @Test fun selectingLocalWithoutIdentityKeepsTheMenuAndSavedUsbChoice() {
-        attachController()
-        invoke("openSettingsMenu")
-        views(menu()).filterIsInstance<RadioButton>().first { it.tag == MfiTarget.LOCAL }.performClick()
-        invoke("saveSettingsAndReconnect")
-        assertTrue(field("menuOpen") as Boolean)
-        assertEquals(MfiTarget.USB_CH341, AirPlayPersistence.loadMfiTarget(activity))
-        assertEquals(View.VISIBLE, (field("mfiErrorView") as View).visibility)
-        assertEquals(0, field("restartGeneration"))
-    }
-
-    @Test fun switchingToUsbPersistsAndPassesUsbToTheRuntime() {
-        AirPlayPersistence.saveMfiTarget(activity, MfiTarget.LOCAL)
-        attachController()
-        invoke("openSettingsMenu")
-        views(menu()).filterIsInstance<RadioButton>().first { it.tag == MfiTarget.USB_CH341 }.performClick()
-        invoke("saveSettingsAndReconnect")
-        assertFalse(field("menuOpen") as Boolean)
-        assertEquals(MfiTarget.USB_CH341, AirPlayPersistence.loadMfiTarget(activity))
-        val config = invoke("createRuntimeConfig") as CarPlayRuntimeConfig
-        assertEquals(MfiTarget.USB_CH341, config.mfiTarget)
-        assertEquals(listOf(com.shilapi.xcertplay.transport.UsbDeviceId(0x1a86, 0x5512)), config.ch341Devices)
-        assertEquals(1, field("restartGeneration"))
-    }
-
-    @Test fun localRuntimeDoesNotRequestCh341Devices() {
-        AirPlayPersistence.saveMfiTarget(activity, MfiTarget.LOCAL)
-        invoke("loadPersistedSettings")
-        val config = invoke("createRuntimeConfig") as CarPlayRuntimeConfig
-        assertEquals(MfiTarget.LOCAL, config.mfiTarget)
-        assertTrue(config.ch341Devices.isEmpty())
     }
 
     @Test fun ch341AttachmentKeepsTheWirelessSession() {
@@ -1732,8 +1682,7 @@ class CarPlayHostSettingsTest {
     }
 
     private fun attachController(): CarPlayController = CarPlayController(
-        activity, CarPlayRuntimeConfig(mfiTarget = MfiTarget.LOCAL,
-            identification = Iap2IdentificationConfig("test", "test", "test", "test", "1", "1", 3)),
+        activity, CarPlayRuntimeConfig(identification = Iap2IdentificationConfig("test", "test", "test", "test", "1", "1", 3)),
         AirPlayConfig("test", "02:00:00:00:00:02", "02:00:00:00:00:01", "1", AirPlayDisplayConfig(1920, 990)),
         AirPlayIdentity.generate(), PairingStore(), object : AirPlaySessionListener {}, object : AirPlayMediaHandler {}, {},
     ).also { setField("controller", it) }

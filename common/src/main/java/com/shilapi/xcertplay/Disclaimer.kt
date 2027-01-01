@@ -23,6 +23,17 @@ object Disclaimer {
         }
     }
 
+    /**
+     * The startup disclaimer page is temporarily bypassed: launch gates treat it as passed while
+     * the page stays in the code for a later switch. Consent itself ([acceptedForCurrentVersion])
+     * is untouched, so features that require consent (analytics) stay off until it is accepted.
+     */
+    private const val LAUNCH_GATE_DISABLED = true
+
+    /** True when a launch may skip the disclaimer page (temporarily always, see above). */
+    fun launchGatePassed(context: Context): Boolean =
+        LAUNCH_GATE_DISABLED || acceptedForCurrentVersion(context)
+
     /** Existing acceptance from any older build also counts as already shown. */
     fun acceptedForCurrentVersion(context: Context): Boolean =
         prefs(context).getBoolean(KEY_SHOWN, false) || prefs(context).getLong(KEY_ACCEPTED_VERSION, -1L) >= 0

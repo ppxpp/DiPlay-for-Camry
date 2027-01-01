@@ -1,5 +1,6 @@
 package com.shilapi.xcertplay
 
+import com.shilapi.xcertplay.bootstrap.ConnectionOrchestrator
 import android.app.AlertDialog
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothManager
@@ -54,6 +55,7 @@ class StartupPhonePickerLifecycleTest {
         bootstrapReady = ReflectionHelpers.getField(DiPlayBootstrap, "ready")
         ReflectionHelpers.setField(DiPlayBootstrap, "ready", true)
         CarPlayBackgroundSession.clear()
+        ConnectionOrchestrator.uninstallForTest()
         ReflectionHelpers.setField(CarPlayScreen, "open", null)
         AirPlayPersistence.saveWirelessHotspotMode(context, WirelessHotspotMode.EXISTING_WIFI)
         DiPlayPreferences.saveAskWhichIphone(context, true)
