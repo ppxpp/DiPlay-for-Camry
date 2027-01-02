@@ -1,17 +1,21 @@
 package com.shilapi.xcertplay.vehicle.adapters.pioneer.wireless
 
 import android.content.Context
-import android.net.wifi.WifiConfiguration
-import android.net.wifi.WifiManager
+import android.content.SharedPreferences
+import java.io.File
 import java.security.SecureRandom
 
 /**
- * App-owned vehicle hotspot credentials. The pair is generated once and then fixed: the head unit
- * never reads the live AP configuration back, never migrates a legacy name and never adopts
- * changes made in the vehicle settings. A connection that needs to start the AP writes this pair
- * directly (5 GHz is selected by [HotspotProbeHelper]).
+ * App-owned Pioneer hotspot credentials. The pair is generated once (Camry-XXXX + 16 characters)
+ * and then fixed: the head unit never reads the system AP configuration back, never migrates a
+ * legacy name and never adopts changes made in the vehicle settings.
+ *
+ * The hostapd configuration is rendered here for 5 GHz channel 149 at 20 MHz (the root helper
+ * widens to 40 MHz once the AP is on air), WPA2-CCMP and no `country_code` (the firmware already
+ * holds the CN regdomain and this driver never answers hostapd's channel-list update, which
+ * otherwise delays the first beacon by about five seconds).
  */
-internal object PioneerHotspotConfiguration {
+object PioneerHotspotConfiguration {
     private val random = SecureRandom()
     private const val PREFERENCES = "pioneer-hotspot-credentials"
     private const val SSID_KEY = "ssid"
@@ -19,94 +23,77 @@ internal object PioneerHotspotConfiguration {
     private const val ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
     private const val SSID_PREFIX = "Camry-"
 
-    internal data class Credentials(val ssid: String, val passphrase: String)
+    /** 5 GHz channel 149 (5745 MHz): non-DFS and supported by every iPhone CarPlay model. */
+    const val CHANNEL = 149
+    const val FREQUENCY_MHZ = 5745
+
+    data class Credentials(val ssid: String, val passphrase: String)
 
     /** Returns the fixed credentials, generating and committing them on first use. */
+    @Synchronized
     fun credentials(context: Context): Credentials {
         val preferences = context.applicationContext.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
-        val saved = Credentials(
-            preferences.getString(SSID_KEY, "").orEmpty(),
-            preferences.getString(PASSPHRASE_KEY, "").orEmpty(),
+        return loadOrCreate(
+            load = { saved(preferences) },
+            save = { credentials ->
+                preferences.edit()
+                    .putString(SSID_KEY, credentials.ssid)
+                    .putString(PASSPHRASE_KEY, credentials.passphrase)
+                    .commit()
+            },
         )
-        if (valid(saved.ssid, saved.passphrase)) return saved
+    }
+
+    /** SSID known to the app without touching the AP or regenerating credentials. */
+    fun configuredSsid(context: Context): String? {
+        val preferences = context.applicationContext.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
+        return saved(preferences).takeIf { valid(it.ssid, it.passphrase) }?.ssid
+    }
+
+    /** Generates-and-commits on first use, reuses a valid saved pair forever afterwards. */
+    internal fun loadOrCreate(load: () -> Credentials?, save: (Credentials) -> Boolean): Credentials {
+        val saved = load()
+        if (saved != null && valid(saved.ssid, saved.passphrase)) return saved
         val generated = Credentials(SSID_PREFIX + token(4), token(16))
-        // Commit before touching the system AP so a failure/power loss cannot generate another pair.
-        check(preferences.edit()
-            .putString(SSID_KEY, generated.ssid)
-            .putString(PASSPHRASE_KEY, generated.passphrase)
-            .commit()) { "Could not persist vehicle hotspot credentials" }
+        // Commit before touching the radio so a failure/power loss cannot generate another pair.
+        check(save(generated)) { "Could not persist vehicle hotspot credentials" }
         return generated
     }
 
-    /** SSID known to the app without asking the AP or regenerating credentials. */
-    fun configuredSsid(context: Context): String? {
-        val preferences = context.applicationContext.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
-        val credentials = Credentials(
-            preferences.getString(SSID_KEY, "").orEmpty(),
-            preferences.getString(PASSPHRASE_KEY, "").orEmpty(),
-        )
-        return credentials.takeIf { valid(it.ssid, it.passphrase) }?.ssid
+    internal fun hostapdConfig(credentials: Credentials, iface: String = HotspotProbeHelper.IFACE): String {
+        require(valid(credentials.ssid, credentials.passphrase)) { "Invalid vehicle hotspot credentials" }
+        require(iface.isNotBlank() && iface.none { it == '\n' || it == '\r' })
+        return buildString(320) {
+            append("interface=").append(iface).append('\n')
+            append("driver=nl80211\n")
+            append("ssid=").append(credentials.ssid).append('\n')
+            append("hw_mode=a\nchannel=").append(CHANNEL).append('\n')
+            append("ieee80211n=1\nht_capab=[SHORT-GI-20]\n")
+            append("wmm_enabled=1\nauth_algs=1\n")
+            append("wpa=2\nwpa_key_mgmt=WPA-PSK\nrsn_pairwise=CCMP\n")
+            append("wpa_passphrase=").append(credentials.passphrase).append('\n')
+            append("ignore_broadcast_ssid=0\nap_isolate=0\nmax_num_sta=2\n")
+        }
     }
 
-    /** Fixed configuration for an already running AP; never queries the system AP. */
-    fun savedConfiguration(context: Context): WifiConfiguration? {
-        val preferences = context.applicationContext.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
-        val credentials = Credentials(
-            preferences.getString(SSID_KEY, "").orEmpty(),
-            preferences.getString(PASSPHRASE_KEY, "").orEmpty(),
-        )
-        return credentials.takeIf { valid(it.ssid, it.passphrase) }
-            ?.let { configuration(it.ssid, it.passphrase) }
+    /** Writes the hostapd config the root helper copies into its wifi-user `ap/` directory. */
+    fun writeHostapdConfig(context: Context, credentials: Credentials): File {
+        val directory = File(context.applicationContext.filesDir, "run/hotspot").apply { mkdirs() }
+        val file = File(directory, "hostapd.conf")
+        file.writeText(hostapdConfig(credentials), Charsets.UTF_8)
+        return file
     }
 
-    /**
-     * Writes the fixed configuration before starting a stopped AP. This intentionally does not
-     * read back or compare the previous system configuration: the firmware stores it synchronously
-     * and a failure is surfaced immediately.
-     */
-    @Synchronized
-    fun ensure(context: Context, wifi: WifiManager): WifiConfiguration {
-        val credentials = credentials(context)
-        check(apState(wifi) == 11) { "Stop the vehicle hotspot before writing its configuration" }
-        val configuration = configuration(credentials.ssid, credentials.passphrase)
-        check(setConfiguration(wifi, configuration)) { "Vehicle hotspot configuration was rejected" }
-        return configuration
-    }
-
-    internal fun ensureForTest(
-        loadSaved: () -> Credentials?,
-        save: (Credentials) -> Unit,
-        write: (WifiConfiguration) -> Boolean,
-    ): WifiConfiguration {
-        val credentials = loadSaved()?.takeIf { valid(it.ssid, it.passphrase) }
-            ?: Credentials(SSID_PREFIX + token(4), token(16)).also(save)
-        val configuration = configuration(credentials.ssid, credentials.passphrase)
-        check(write(configuration)) { "Vehicle hotspot configuration was rejected" }
-        return configuration
-    }
-
-    private fun apState(wifi: WifiManager): Int =
-        wifi.javaClass.getMethod("getWifiApState").invoke(wifi) as Int
-
-    private fun setConfiguration(wifi: WifiManager, configuration: WifiConfiguration): Boolean =
-        // Verified firmware enforces CHANGE_WIFI_STATE and persists via WifiApConfigStore.
-        wifi.javaClass.getMethod("setWifiApConfiguration", WifiConfiguration::class.java)
-            .invoke(wifi, configuration) != false
+    private fun saved(preferences: SharedPreferences): Credentials = Credentials(
+        preferences.getString(SSID_KEY, "").orEmpty(),
+        preferences.getString(PASSPHRASE_KEY, "").orEmpty(),
+    )
 
     private fun valid(ssid: String, password: String): Boolean =
-        ssid.isNotBlank() && '\u0000' !in ssid && ssid.toByteArray(Charsets.UTF_8).size <= 32 &&
+        ssid.isNotBlank() && ssid.toByteArray(Charsets.UTF_8).size <= 32 && ssid.none { it == '\n' || it == '\r' || it == '\u0000' } &&
             password.length in 8..63 && password.all { it.code in 32..126 }
 
-    private fun configuration(ssid: String, passphrase: String) = WifiConfiguration().apply {
-        SSID = ssid
-        preSharedKey = passphrase
-        allowedKeyManagement.set(WifiConfiguration.KeyMgmt.WPA2_PSK)
-        allowedProtocols.set(WifiConfiguration.Protocol.RSN)
-        allowedPairwiseCiphers.set(WifiConfiguration.PairwiseCipher.CCMP)
-        allowedGroupCiphers.set(WifiConfiguration.GroupCipher.CCMP)
-    }
-
-    private fun token(length: Int) = buildString {
+    private fun token(length: Int): String = buildString(length) {
         repeat(length) { append(ALPHABET[random.nextInt(ALPHABET.length)]) }
     }
 }

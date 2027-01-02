@@ -19,7 +19,6 @@ object PioneerHotspotRetention {
 
     @Volatile private var app: Application? = null
     @Volatile private var retentionSuppressed = false
-    @Volatile private var apModeReady = false
     @Volatile private var switchPrewarmThread: Thread? = null
 
     private val slot = HotspotRetentionSlot<OwnedPioneerHotspot>(
@@ -32,8 +31,7 @@ object PioneerHotspotRetention {
         app = context.applicationContext as? Application
     }
 
-    internal fun apModeReady(): Boolean = apModeReady
-    fun suppressRetentionForWired() { retentionSuppressed = true; apModeReady = true }
+    fun suppressRetentionForWired() { retentionSuppressed = true }
     fun allowRetention() { retentionSuppressed = false }
 
     /**
@@ -69,17 +67,22 @@ object PioneerHotspotRetention {
         thread.start()
     }
 
-    fun awaitSwitchPrewarm(timeoutMillis: Long) {
+    fun awaitSwitchPrewarm(timeoutMillis: Long, cancelled: () -> Boolean = { false }) {
         val thread = switchPrewarmThread ?: return
         if (thread === Thread.currentThread() || !thread.isAlive) return
-        thread.join(timeoutMillis.coerceIn(1L, 120_000L))
+        val until = SystemClock.elapsedRealtime() + timeoutMillis.coerceIn(1L, 120_000L)
+        while (thread.isAlive && !cancelled()) {
+            val remaining = until - SystemClock.elapsedRealtime()
+            if (remaining <= 0) return
+            try { thread.join(minOf(100L, remaining)) }
+            catch (_: InterruptedException) { Thread.currentThread().interrupt(); return }
+        }
     }
 
     @Synchronized internal fun take(): OwnedPioneerHotspot? = try {
         slot.take()?.also { it.markRetainedKeep(true) }
     } catch (failure: Exception) {
-        // closeRetained() leaves the journal for the normal cold-start recovery path.
-        android.util.Log.e("PioneerHotspot", "Retained AP cleanup requires recovery", failure)
+        android.util.Log.e("PioneerHotspot", "Retained AP handle unavailable", failure)
         null
     }
 

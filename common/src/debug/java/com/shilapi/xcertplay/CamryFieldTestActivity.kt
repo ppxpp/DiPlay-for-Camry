@@ -19,15 +19,12 @@ import com.shilapi.xcertplay.pioneer.PioneerDebugRuntime
 import com.shilapi.xcertplay.pioneer.PioneerDebugService
 import com.shilapi.xcertplay.pioneer.PioneerRootSession
 import com.shilapi.xcertplay.pioneer.PioneerWiredSession
-import com.shilapi.xcertplay.vehicle.adapters.pioneer.wireless.HotspotProbeAction
 import com.shilapi.xcertplay.vehicle.adapters.pioneer.wireless.PioneerVehicleWireless
-import com.shilapi.xcertplay.vehicle.adapters.pioneer.wireless.RootCommand
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
 import java.net.InetSocketAddress
 import java.net.Socket
-import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
@@ -175,48 +172,36 @@ private object CamryFieldTest {
                 !DiPlayPreferences.autoConnect(context) || !DiPlayPreferences.autoConnectWireless(context) ||
                 AirPlayPersistence.loadWirelessHotspotMode(context) !=
                     com.shilapi.xcertplay.orchestration.WirelessHotspotMode.PIONEER_VEHICLE ||
-                PioneerWiredSession.active || apState(context) !in setOf(11, 14)) return
+                PioneerWiredSession.active) return
             val boot = bootId()
             val prefs = prefs(context)
             if (prefs.getString("recovery_boot", null) == boot || prefs.getString("hotspot_ready_boot", null) == boot) return
-            val lockFile = File(context.filesDir, "pioneer-wireless-hotspot.lock")
+            val existing = java.net.NetworkInterface.getByName("bcm1")
+            if (existing?.isUp == true && java.util.Collections.list(existing.inetAddresses)
+                    .any { it is java.net.Inet4Address && it.hostAddress == "192.168.50.1" }) return
+            val lockFile = File(context.filesDir, "pioneer-hotspot-command.lock")
             FileOutputStream(lockFile, true).channel.use { channel ->
                 val lock = channel.tryLock() ?: return
                 lock.use {
-                    if (!enabled(context) || PioneerWiredSession.active || apState(context) !in setOf(11, 14)) return
-                    // Leave unfinished product mutations to the normal ownership recovery.
-                    if (File(context.filesDir, "pioneer-wireless-hotspot.json").isFile) return
+                    if (!enabled(context) || PioneerWiredSession.active) return
                     check(prefs.edit().putString("recovery_boot", boot).commit())
-                    val root = RootCommand(context, UUID.randomUUID().toString().replace("-", ""),
+                    val hotspot = com.shilapi.xcertplay.vehicle.adapters.pioneer.wireless.PioneerVehicleHotspot(
+                        context,
                         { !enabled(context) || PioneerWiredSession.active },
-                        { PioneerDebugRuntime.log(context, it) })
-                    if (apState(context) == 14) {
-                        root.run(HotspotProbeAction.PREPARE)
-                    } else {
-                        val early = try {
-                            root.run(HotspotProbeAction.EARLY_AP_5GHZ)
-                            true
-                        } catch (failure: IllegalStateException) {
-                            val detail = failure.message.orEmpty()
-                            if (listOf("EARLY_AP_DEFERRED_POLICY", "EARLY_AP_DEFERRED_STA_ACTIVE",
-                                    "EARLY_AP_CONFIG_UNAVAILABLE", "First-select gate not ARMED").none(detail::contains)) throw failure
-                            check(apState(context) == 11)
-                            false
+                        { PioneerDebugRuntime.log(context, it) },
+                    )
+                    try {
+                        val info = hotspot.start(60_000)
+                        check(info.interfaceName == "bcm1" && info.hostAddress?.hostAddress == "192.168.50.1") {
+                            "Recovery AP is missing its vehicle address"
                         }
-                        if (early) {
-                        val deadline = SystemClock.elapsedRealtime() + 10_000
-                        while (true) {
-                            check(enabled(context) && apState(context) == 13)
-                            val iface = java.net.NetworkInterface.getByName("bcm1")
-                            if (iface?.isUp == true && java.util.Collections.list(iface.inetAddresses)
-                                    .any { it is java.net.Inet4Address && !it.isLinkLocalAddress }) break
-                            check(SystemClock.elapsedRealtime() < deadline) { "Recovery AP is missing an IPv4 address" }
-                            Thread.sleep(100)
-                        }
-                        root.run(HotspotProbeAction.FIREWALL)
-                    } else root.run(HotspotProbeAction.PREPARE)
+                        PioneerDebugRuntime.log(
+                            context,
+                            "CAMRY_FIELD_TEST hotspot_restored bootId=$boot interface=${info.interfaceName} frequencyMHz=${info.frequencyMHz}",
+                        )
+                    } finally {
+                        runCatching { hotspot.close() }
                     }
-                    PioneerDebugRuntime.log(context, "CAMRY_FIELD_TEST hotspot_restored bootId=$boot")
                 }
             }
         }.onFailure {

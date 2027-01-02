@@ -17,14 +17,6 @@ import android.os.SystemClock;
 /** Fixed-purpose operations hosted inside the authenticated shared root runtime. */
 public final class PioneerRootHotspotService {
     private PioneerRootHotspotService() {}
-    private static boolean firstSelectPoisoned;
-    // Updated on the existing authenticated control lane; never wait for HOTSPOT's monitor.
-    private static volatile boolean userHotspotEnabled = true;
-    public static boolean earlyStartAllowed() { return userHotspotEnabled; }
-    public static JSONObject userIntent(JSONObject payload) throws Exception {
-        userHotspotEnabled = payload.getBoolean("enabled");
-        return new JSONObject().put("enabled", userHotspotEnabled);
-    }
     private static final String HELPER = "com.shilapi.xcertplay.vehicle.adapters.pioneer.wireless.HotspotProbeHelper";
     private static void owner(JSONObject owner, File files) throws Exception {
         if (Process.myUid()!=0 || Process.is64Bit() || owner.getInt("uid")<10000 ||
@@ -77,53 +69,16 @@ public final class PioneerRootHotspotService {
         Class.forName(HELPER,true,PioneerRootHotspotService.class.getClassLoader()).getMethod("warmShared").invoke(null);
         return new JSONObject().put("warmed",true);
     }
-    static boolean firstSelectUnknown(String text) {
-        return text.contains("FIRST_SELECT_GATE_UNKNOWN") || text.contains("DETACH_UNCONFIRMED") ||
-            text.contains("EARLY_AP_COMPLETION_UNKNOWN");
-    }
-    static boolean earlyAction(String action) {
-        return "EARLY_AP".equals(action) || "EARLY_AP_5GHZ".equals(action);
-    }
-    /** A corrupt/unreadable recovery journal is also uncertain; never authorize replay. */
-    static boolean earlyApPending(File files, String boot) {
-        File journal = new File(files,"pioneer-early-ap.json");
-        if (!journal.exists()) return false;
-        try {
-            JSONObject saved = new JSONObject(read(journal));
-            return saved.getString("boot").equals(boot) && saved.getBoolean("pending");
-        } catch (Exception uncertain) { return true; }
-    }
-    static boolean earlyConfirmedFailure(String action,String text) {
-        return earlyAction(action) && text.endsWith("RESULT: ERROR\n") && !firstSelectUnknown(text);
-    }
-    private static void persistEarlyUnknown(File files,JSONObject owner) throws Exception {
-        File journal=new File(files,"pioneer-early-ap.json"), temp=new File(files,"pioneer-early-ap.json.tmp");
-        byte[] bytes=new JSONObject().put("boot",owner.getString("boot")).put("pending",true)
-            .toString().getBytes(StandardCharsets.UTF_8);
-        try(FileOutputStream out=new FileOutputStream(temp)) { out.write(bytes); out.getFD().sync(); }
-        Os.chmod(temp.getPath(),0600); Os.chown(temp.getPath(),owner.getInt("uid"),-1);
-        if(!temp.renameTo(journal))throw new IllegalStateException("Cannot persist early AP uncertainty");
-        java.io.FileDescriptor dir=Os.open(files.getPath(),OsConstants.O_RDONLY,0);
-        try { Os.fsync(dir); } finally { Os.close(dir); }
-    }
-    static boolean hotspotAllowed(String action,String token,boolean authorized,boolean enabled) {
-        return action!=null && token!=null && token.matches("[0-9a-f]{32}") && authorized &&
-            Arrays.asList("PREPARE","PREPARE_LOCAL_ONLY","RESUME_LOCAL_ONLY","EARLY_AP_5GHZ","FIREWALL","STATUS","STOP","STOP_OWNED","RELEASE").contains(action) &&
-            (enabled || action.equals("STOP_OWNED") || action.equals("RELEASE"));
+    static boolean hotspotAllowed(String action,String token) {
+        return action!=null && token!=null && token.matches("[0-9a-f]{32}") &&
+            Arrays.asList("PREPARE","START","FIREWALL","STATUS","STOP").contains(action);
     }
     public static synchronized JSONObject execute(JSONObject payload, JSONObject owner, File files, Callable<Boolean> current) throws Exception {
         owner(owner,files);
         String action=payload.getString("action"), token=payload.getString("token");
-        if(!hotspotAllowed(action,token,payload.optBoolean("adaptationAuthorized"),enabled(owner)))
-            throw new SecurityException("Invalid hotspot action or adaptation authorization");
-        if(earlyApPending(files,owner.getString("boot"))) firstSelectPoisoned=true;
-        if(firstSelectPoisoned && !action.equals("STATUS"))throw new PioneerRootIpc.CompletionUnknown("EARLY_AP_COMPLETION_UNKNOWN or first-select detach/exit unconfirmed; no mutation replay");
+        if(!hotspotAllowed(action,token)) throw new SecurityException("Invalid hotspot action or lease");
         File runner=asset(payload.getString("runner"),"pioneer-command-runner",owner,files);
-        String gate="-";
-        if(payload.has("gate")) {
-            if(!action.equals("PREPARE") && !action.equals("PREPARE_LOCAL_ONLY") && !action.equals("EARLY_AP_5GHZ"))throw new SecurityException("Invalid AP gate action");
-            gate=asset(payload.getString("gate"),"pioneer-ap-frequency-gate",owner,files).getPath();
-        }
+        File dhcp=asset(payload.getString("dhcp"),"pioneer-dhcp",owner,files);
         if(!current.call())throw new InterruptedException("Hotspot cancelled");
         File result=scratch(files,owner.getInt("uid"),"pioneer-hotspot-"+token+"-");
         final java.util.concurrent.atomic.AtomicBoolean finished = new java.util.concurrent.atomic.AtomicBoolean();
@@ -131,9 +86,8 @@ public final class PioneerRootHotspotService {
             while (!finished.get()) {
                 try {
                     if (!current.call()) {
-                        // The helper's shell supervisor watches this sidecar. Creating it here
-                        // makes an app-side deadline terminate a blocked command instead of
-                        // leaving the hotspot lane occupied until the shell timeout expires.
+                        // The helper's command supervisor watches this sidecar so a cancelled
+                        // request still terminates blocked shell commands.
                         try (FileOutputStream cancel = new FileOutputStream(result.getPath()+".cancel")) {
                             cancel.write(1); cancel.getFD().sync();
                         } catch (Exception ignored) { }
@@ -152,34 +106,9 @@ public final class PioneerRootHotspotService {
         try {
             // The shared root process was loaded from the authenticated owner's APK.
             Class<?> helper=Class.forName(HELPER,true,PioneerRootHotspotService.class.getClassLoader());
-            String[] args={action,owner.getString("package"),result.getPath(),token,gate,"immediate","camry-enabled",runner.getPath(),
-                    payload.optBoolean("requireOemApEnabling") ? "oem-ap-enabling" : ""};
+            String[] args={action,owner.getString("package"),result.getPath(),token,runner.getPath(),dhcp.getPath()};
             helper.getMethod("runShared",String[].class,Callable.class).invoke(null,args,current);
-            String text=read(result);
-            if(firstSelectUnknown(text) || (!action.equals("STATUS") && earlyApPending(files,owner.getString("boot")))) {
-                firstSelectPoisoned=true;
-                if(earlyAction(action)) {
-                    try { persistEarlyUnknown(files,owner); }
-                    catch(Exception persistenceFailure) {
-                        throw new PioneerRootIpc.CompletionUnknown("EARLY_AP_COMPLETION_UNKNOWN journal_persistence_failed",persistenceFailure);
-                    }
-                }
-                throw new PioneerRootIpc.CompletionUnknown("EARLY_AP_COMPLETION_UNKNOWN or first-select detach/exit unconfirmed; no mutation replay");
-            }
-            // Keep the existing IPC text contract for every legacy operation. These two
-            // actions have a durable journal and can distinguish settled failure from UNKNOWN.
-            if(earlyConfirmedFailure(action,text)) {
-                String error="Early AP failed before mutation or after confirmed completion";
-                for(String line:text.split("\n"))if(line.startsWith("ERROR "))error=line;
-                throw new IllegalStateException(error);
-            }
-            return new JSONObject().put("text",text);
-        } catch (Exception failure) {
-            if(!action.equals("STATUS") && earlyApPending(files,owner.getString("boot"))) {
-                firstSelectPoisoned=true;
-                throw new PioneerRootIpc.CompletionUnknown("EARLY_AP_COMPLETION_UNKNOWN boot_pending_no_replay",failure);
-            }
-            throw failure;
+            return new JSONObject().put("text",read(result));
         } finally {
             finished.set(true);
             cancellationWatch.interrupt();

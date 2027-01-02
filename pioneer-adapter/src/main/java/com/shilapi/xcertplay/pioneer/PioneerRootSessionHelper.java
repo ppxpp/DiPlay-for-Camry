@@ -45,6 +45,33 @@ public final class PioneerRootSessionHelper {
             if (interruptible && runner != null) runner.interrupt();
         }
     }
+    private static final Object hotspotShutdownLock = new Object();
+    private static boolean hotspotDrained;
+
+    /**
+     * Let an in-flight hotspot START finish its idempotent cleanup before root exits.
+     * STOP itself is bounded by 30s, so wait a little longer than that before the final
+     * interrupt/exit fallback; otherwise a monitor thread could kill a still-running cleanup
+     * halfway through. Only one thread drains: closing the accept socket from the owner
+     * monitor may wake the main thread into the same finally path.
+     */
+    private static void drainHotspot(ThreadPoolExecutor hotspot, ConcurrentHashMap<String, Task> requests, AtomicBoolean closed) {
+        synchronized (hotspotShutdownLock) {
+            closed.set(true);
+            for (Task task : requests.values()) task.cancel();
+            if (hotspotDrained) return;
+            hotspot.shutdown();
+            try {
+                if (!hotspot.awaitTermination(35, TimeUnit.SECONDS)) hotspot.shutdownNow();
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                hotspot.shutdownNow();
+            } finally {
+                hotspotDrained = true;
+            }
+        }
+    }
+
     private static final ThreadLocal<Task> currentTask = new ThreadLocal<>();
     static void checkTask() throws IOException {
         Task task = currentTask.get();
@@ -93,7 +120,7 @@ public final class PioneerRootSessionHelper {
             try (FileOutputStream lockOutput = PioneerRootFiles.output(lockFile.getPath(),
                     android.system.OsConstants.O_CREAT | android.system.OsConstants.O_WRONLY | android.system.OsConstants.O_NOFOLLOW, 0600)) {
                 Os.fchown(lockOutput.getFD(), uid, uid);
-                FileLock acquired = null; long until = SystemClock.elapsedRealtime() + 15_000;
+                FileLock acquired = null; long until = SystemClock.elapsedRealtime() + 40_000;
                 while (acquired == null && SystemClock.elapsedRealtime() < until) {
                     requireOwner(owner); acquired = lockOutput.getChannel().tryLock();
                     if (acquired == null) Thread.sleep(200);
@@ -101,14 +128,18 @@ public final class PioneerRootSessionHelper {
                 if (acquired == null) throw new IOException("ROOT_SERVICE_OWNER_BUSY");
                 try (FileLock ignored = acquired; LocalServerSocket server = new LocalServerSocket("diplay-root-" + UUID.randomUUID())) {
                     Thread monitor = new Thread(() -> {
-                        try { while (!closed.get()) { requireOwner(owner); Thread.sleep(10000); } }
+                        // App death must release the single root owner promptly; an active hotspot
+                        // request independently polls the same owner every 50 ms for cancellation.
+                        try { while (!closed.get()) { requireOwner(owner); Thread.sleep(1000); } }
                         catch (Throwable ended) {
                             closed.set(true);
                             for (Task task : requests.values()) task.cancel();
                             for (LocalSocket peer : peers) try { peer.close(); } catch (IOException ignoredClose) { }
                             try { server.close(); } catch (IOException ignoredClose) { }
                             try { publish(marker, new JSONObject(owner.toString()).put("state", "CLOSED"), uid); } catch (Exception ignoredWrite) { }
-                            // Only the service owner may terminate the service, never a task timeout.
+                            // Drain before the final exit fallback: close(server) may not
+                            // unblock accept() on every Android build.
+                            drainHotspot(hotspot, requests, closed);
                             System.exit(0);
                         }
                     }, "root-service-owner");
@@ -207,12 +238,19 @@ public final class PioneerRootSessionHelper {
                 }
             }
         } catch (Throwable error) {
-            android.util.Log.e("DiPlayRoot", "Unified service ended", error);
-            if (request != null && descriptor != null) try { publish(descriptor, request.put("state", "ERROR").put("error", error.toString()), request.getInt("uid")); } catch (Exception ignored) { }
+            // Closing LocalServerSocket from the owner monitor can make accept() throw on
+            // builds where it unblocks. That is the expected owner-exit path, not an error.
+            if (!closed.get()) {
+                android.util.Log.e("DiPlayRoot", "Unified service ended", error);
+                if (request != null && descriptor != null) try { publish(descriptor, request.put("state", "ERROR").put("error", error.toString()), request.getInt("uid")); } catch (Exception ignored) { }
+            }
         } finally {
             closed.set(true);
-            for (ThreadPoolExecutor executor : new ThreadPoolExecutor[]{input, control, init, hotspot, tools, callbacks}) executor.shutdownNow();
-            for (LocalSocket peer : peers) try { peer.close(); } catch (IOException ignored) { }
+            for (Task task : requests.values()) task.cancel();
+            for (LocalSocket peer : peers) try { peer.close(); } catch (IOException ignoredClose) { }
+            // Drain the hotspot lane before the root process disappears; new owners wait on owner.lock.
+            drainHotspot(hotspot, requests, closed);
+            for (ThreadPoolExecutor executor : new ThreadPoolExecutor[]{input, control, init, tools, callbacks}) executor.shutdownNow();
             deadlines.shutdownNow();
         }
         System.exit(0);

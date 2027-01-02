@@ -66,18 +66,22 @@ class PioneerVehicleHotspot(context: Context, private var isCancelled: () -> Boo
                 "Vehicle hotspot preparation timed out", timeoutMillis)
             return remaining
         }
-        PioneerHotspotRetention.awaitSwitchPrewarm(remainingBudget())
+        PioneerHotspotRetention.awaitSwitchPrewarm(remainingBudget()) { isCancelled() }
+        check(!isCancelled()) { "Vehicle hotspot cancelled" }
         claimRetained()
+        check(!isCancelled()) { "Vehicle hotspot cancelled" }
         started=true
         if(reused) {
             reused=false
             try {
                 return current().resume(remainingBudget()).also { startMode = "retained"; log("Vehicle AP reused; skipped hotspot creation") }
             } catch(failure: Exception) {
+                // Cancellation is not evidence that the retained AP is broken. Leave the
+                // handle with the caller's close path so it returns to the retention slot.
+                if (isCancelled()) throw failure
                 log("Vehicle AP reuse unavailable: ${failure.javaClass.simpleName}")
                 current().close();delegate=null
                 if (failure is PioneerRootIpc.CompletionUnknown) throw failure
-                check(!isCancelled()) { "Vehicle hotspot cancelled" }
             }
         }
         return current().start(remainingBudget()).also { startMode = if (current().retainable()) "created" else "existing" }

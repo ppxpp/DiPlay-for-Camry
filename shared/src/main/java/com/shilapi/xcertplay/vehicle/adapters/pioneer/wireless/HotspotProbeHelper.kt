@@ -1,47 +1,79 @@
 package com.shilapi.xcertplay.vehicle.adapters.pioneer.wireless
 
-import android.net.LocalSocket
-import android.net.LocalSocketAddress
-import android.net.wifi.WifiConfiguration
-import android.os.IBinder
 import android.os.Process
-import android.os.ResultReceiver
-import android.system.Os
+import android.os.SystemClock
 import java.io.File
 import java.io.FileOutputStream
-import java.net.SocketTimeoutException
 import java.util.concurrent.TimeUnit
 
 /**
- * Root-only helper hosted by the shared root service.
- * It drives the vendor SoftAP, injects the vendor `frequency` band selector,
- * installs the CARNET rules for bcm1, and writes a private result file for the connection owner.
+ * Root-side Pioneer hotspot helper: runs the head unit's own hostapd on a dedicated `bcm1` AP
+ * interface and serves DHCP with the bundled `pioneer-dhcp` binary, instead of driving the vendor
+ * SoftAP stack (SoftApManager → wpa_supplicant → netd), which starts the AP twice (2.4 GHz first,
+ * then a disable/enable cycle to 5 GHz) and is the slowest part of the wireless connection.
+ *
+ * The bring-up order and its measured parameter choices follow camryplay's verified Pioneer
+ * hotspot implementation:
+ *  - hostapd is configured for 5 GHz channel 149 at 20 MHz and widened to 40 MHz afterwards with
+ *    `wl chanspec 149l`; starting at 40 MHz makes hostapd scan neighbours first and fail;
+ *  - the hostapd config has no `country_code` (this driver never answers the channel-list update,
+ *    which costs about 5 s before the first beacon);
+ *  - `bcm1` is created with `wl -i wlan0 interface_create ap` and never deleted (deleting or
+ *    creating a second AP interface wedges this chip for about 100 s);
+ *  - the SSID is handed to the phone only after `/sys/class/net/bcm1/operstate` reads `up`.
+ *
+ * All shell structure is fixed here; the only caller-provided value is a 32-hex lease token
+ * inserted after validation. The app only chooses one of the [HotspotProbeAction] values and
+ * passes the two bundled binaries.
+ *
+ * Actions:
+ *  PREPARE  copy the app-written hostapd.conf into the wifi user's `ap/` directory and, in the
+ *           background, install the bcm1 ACCEPT rules and register bcm1 as a local network
+ *  START    wait for wlan0, create or reuse bcm1, start a supervisor that connects DHCP to the
+ *           app and then launches hostapd, wait until it is on air, widen to 40 MHz while
+ *           assigning 192.168.50.1/24 and the ndc routes
+ *  FIREWALL re-add the ACCEPT rules/address/route for an AP that is already running
+ *  STATUS   verify bcm1 is present, up, hostapd is running and the AP address is assigned
+ *  STOP     stop hostapd and remove the rules/address/route (the bcm1 interface is kept)
  */
 object HotspotProbeHelper {
+    const val IFACE = "bcm1"
+    private const val WLAN = "wlan0"
+    private const val NET = "/sys/class/net"
+    const val ADDRESS = "192.168.50.1"
+    const val FIRST = "192.168.50.2"
+    const val POOL = 200
+    const val LEASE_SECONDS = 43200
+    private const val BOOT = "/proc/sys/kernel/random/boot_id"
     private const val MAX_LINES = 6000
     private const val MAX_OUTPUT = 30_000
-    private var ruleTag = ""
-    private var leaseToken = ""
+
     @Volatile private var cancellation: File? = null
+    @Volatile private var workerOwnerAlive: (() -> Boolean)? = null
     private lateinit var commandRunner: File
+    private lateinit var dhcpBinary: File
     private lateinit var commandGuard: File
-    private var workerOwnerAlive: (() -> Boolean)? = null
-    private fun checkCancelled() { check(workerOwnerAlive?.invoke()!=false && cancellation?.exists()!=true) { "Vehicle hotspot cancelled" } }
+    private lateinit var filesDir: File
+    private lateinit var runDir: File
+    private var leaseToken: String = ""
+
+    private fun checkCancelled() {
+        check(workerOwnerAlive?.invoke() != false && cancellation?.exists() != true) { "Vehicle hotspot cancelled" }
+    }
 
     @JvmStatic
     @Synchronized
     fun warmShared() {
-        check(Process.myUid() == 0 && !Process.is64Bit())
-        wifi(); connectivity(); PioneerLocalOnlyPolicy.rules()
+        check(Process.myUid() == 0)
     }
 
     /** Shared root HOTSPOT lane owns all mutable singleton state for the entire operation. */
     @JvmStatic
     @Synchronized
     fun runShared(args: Array<String>, current: java.util.concurrent.Callable<Boolean>) {
-        check(args.size in 8..9 && args[5] == "immediate")
-        val deadline = android.os.SystemClock.elapsedRealtime() + 175_000
-        val ownerAlive = { current.call() && android.os.SystemClock.elapsedRealtime() < deadline }
+        check(args.size >= 6) { "Missing hotspot helper arguments" }
+        val deadline = SystemClock.elapsedRealtime() + 175_000
+        val ownerAlive = { current.call() && SystemClock.elapsedRealtime() < deadline }
         val cancelFile = File(args[2] + ".cancel")
         workerOwnerAlive = ownerAlive
         cancellation = cancelFile
@@ -50,18 +82,18 @@ object HotspotProbeHelper {
             try {
                 while (watching.get()) {
                     if (!runCatching { ownerAlive() }.getOrDefault(false)) {
-                        cancelFile.writeText("cancelled")
+                        runCatching { cancelFile.writeText("cancelled") }
                         break
                     }
                     Thread.sleep(50)
                 }
             } catch (_: InterruptedException) { }
         }, "hotspot-rpc-cancel").apply { isDaemon = true; start() }
-        try { execute(args) } finally {
+        try {
+            execute(args)
+        } finally {
             watching.set(false)
             watcher.interrupt()
-            // A cancellation-file write may be stuck in IO and ignore interruption. Do not
-            // hold the hotspot lane waiting for it; the watcher owns no native children.
             val joinUntil = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(250)
             var joinInterrupted = Thread.interrupted()
             while (watcher.isAlive) {
@@ -77,1013 +109,346 @@ object HotspotProbeHelper {
     }
 
     private fun execute(args: Array<String>) {
-        val helperEntered = android.os.SystemClock.elapsedRealtime()
+        val helperEntered = SystemClock.elapsedRealtime()
         val lines = mutableListOf<String>()
-        val log: (String) -> Unit = { message ->
-            if (lines.size < MAX_LINES) lines += message
-        }
-        val output = args.getOrNull(2)?.let(::File)
-        var operationChannel: java.nio.channels.FileChannel? = null
-        val deferred=args.getOrNull(5)=="deferred"
-        var prewarmCompleted=false
+        val log: (String) -> Unit = { message -> if (lines.size < MAX_LINES) lines += message }
+        val output = File(args[2])
         try {
-            val action = args.getOrNull(0)?.let(HotspotProbeAction::valueOf)
-                ?: error("missing action")
-            val packageName = args.getOrNull(1)?.takeIf { it.isNotBlank() }
-                ?: error("missing package name")
+            val action = HotspotProbeAction.valueOf(args[0])
             check(Process.myUid() == 0) { "helper is not root: uid=${Process.myUid()}" }
-            check(output != null) { "missing output file" }
-            check(args.getOrNull(6)=="camry-enabled" && !Process.is64Bit()) { "Camry ARM32 request authorization required" }
             val token = args.getOrNull(3).orEmpty()
             check(token.matches(Regex("[0-9a-f]{32}"))) { "Invalid hotspot lease" }
-            commandRunner=File(checkNotNull(args.getOrNull(7)) { "Missing hotspot command runner" })
-            val runnerInfo=Os.lstat(commandRunner.path)
-            check(commandRunner.canonicalFile.parentFile==File(output.parentFile!!.parentFile,"code_cache").canonicalFile &&
-                commandRunner.name=="pioneer-command-runner" &&
-                runnerInfo.st_uid==Os.stat(output.parentFile!!.path).st_uid &&
-                android.system.OsConstants.S_ISREG(runnerInfo.st_mode) && runnerInfo.st_nlink==1L) {
-                "Invalid hotspot command runner identity"
-            }
-            commandGuard=File(output.parentFile,"pioneer-hotspot-command.lock")
+            leaseToken = token
+            filesDir = output.parentFile ?: error("Missing app files directory")
+            runDir = File(filesDir, "run/hotspot").apply { mkdirs() }
+            commandRunner = File(checkNotNull(args.getOrNull(4)) { "Missing hotspot command runner" })
+            dhcpBinary = File(checkNotNull(args.getOrNull(5)) { "Missing hotspot DHCP binary" })
+            commandGuard = File(filesDir, "pioneer-hotspot-command.lock")
+            cancellation = File(output.path + ".cancel")
             log("localOnly=worker pid=${Process.myPid()} action=${action.name}")
-            val requestHeader=output.readText()
-            val requestedAt=requestHeader.lineSequence().firstOrNull { it.startsWith("REQUESTED_AT=") }
-                ?.substringAfter('=')?.toLongOrNull()
-            val dispatchedAt=requestHeader.lineSequence().firstOrNull { it.startsWith("DISPATCHED_AT=") }
-                ?.substringAfter('=')?.toLongOrNull()
-            if(requestedAt!=null && dispatchedAt!=null) {
-                log("localOnly=timing phase=request_files elapsedMs=${dispatchedAt-requestedAt}")
-                metric("request_files",dispatchedAt-requestedAt,"complete",log)
-                log("localOnly=timing phase=dispatch_to_entry elapsedMs=${helperEntered-dispatchedAt}")
-                metric("dispatch_to_entry",helperEntered-dispatchedAt,"complete",log)
-            }
-            leaseToken=token
-            ruleTag = "diplay-ap-${Os.stat(output.parentFile!!.path).st_uid}-$token"
-            cancellation = File(output.path+".cancel")
-            // Publish identity before checking cancellation. Recovery first cancels, then reads
-            // this marker: a late dispatcher cannot mutate after recovery has moved on.
-            val running=File(output.path+".running")
-            val runningTemp=File(output.path+".running.tmp")
-            try {
-                runningTemp.writeText("${Process.myPid()}:${processStart(Process.myPid())}")
-                Os.chmod(runningTemp.path,384)
-                Os.chown(runningTemp.path,Os.stat(output.parentFile!!.path).st_uid,-1)
-                check(runningTemp.renameTo(running)) { "Cannot publish hotspot helper identity" }
-            } finally { runningTemp.delete() }
-            if(deferred) {
-                check(action==HotspotProbeAction.PREPARE || action==HotspotProbeAction.PREPARE_LOCAL_ONLY)
-                checkCancelled()
-                // Read-only initialization. Do not take the operation lock while waiting:
-                // previous-lease recovery must be able to use another helper concurrently.
-                wifi();connectivity();PioneerLocalOnlyPolicy.rules()
-                check(sh("true").endsWith("[exit=0]")) { "Prewarm shell initialization failed" }
-                val ready=File(output.path+".ready")
-                ready.writeText(android.os.SystemClock.elapsedRealtime().toString())
-                Os.chmod(ready.path,384);Os.chown(ready.path,Os.stat(output.parentFile!!.path).st_uid,-1)
-                log("localOnly=timing phase=prewarm_init elapsedMs=${android.os.SystemClock.elapsedRealtime()-helperEntered}")
-                metric("prewarm_init",android.os.SystemClock.elapsedRealtime()-helperEntered,"complete",log)
-                timed("prewarm_authorization_wait",log) {
-                    HotspotPrewarmAuthorization.await(File(output.path+".go"),token,::checkCancelled,
-                        { android.os.SystemClock.elapsedRealtime() },{ Thread.sleep(25) })
-                }
-            }
-            prewarmCompleted=true
-            // Every privileged request, including recovery STOP/RELEASE, shares this
-            // process lock. Even an unobservable or stuck old helper cannot overlap a
-            // new mutation. Lock ownership is released by process death as well.
-            operationChannel=FileOutputStream(File(output.parentFile,"pioneer-hotspot-helper.lock"),true).channel
-            timed("operation_lock_wait",log) {
-                while (checkNotNull(operationChannel).tryLock() == null) { checkCancelled(); Thread.sleep(50) }
-            }
-            // A previous Java helper may have died while its native supervisor still owns
-            // descendants. Do not mutate anything until their shared command lock is free.
-            timed("command_guard_wait",log) {
-                FileOutputStream(commandGuard,true).channel.use { channel ->
-                    var lock: java.nio.channels.FileLock? = null
-                    while (lock == null) { checkCancelled(); lock = channel.tryLock(); if (lock == null) Thread.sleep(50) }
-                    lock.release()
-                }
-            }
-            checkCancelled()
-            if(action==HotspotProbeAction.PREPARE || action==HotspotProbeAction.PREPARE_LOCAL_ONLY) {
-                verifyCreation(output,token,requestStart=false)
-            }
-            log("uid=${Process.myUid()} pid=${Process.myPid()} action=${action.name} package=$packageName")
             when (action) {
-                HotspotProbeAction.PREPARE_LOCAL_ONLY -> {
-                    timed("policy_prepare",log) { localOnly(log,refresh=false) }
-                    timed("local_firewall_prepare",log) { prepareLocalTraffic(log) }
-                    timed("oem_ap_start",log) { prepare(packageName,output,args.getOrNull(4)?.takeUnless { it=="-" },log) }
-                    // The radio audit only reads nl80211; it does not share state with the iptables
-                    // phases, so run it alongside them instead of adding its full cost to startup.
-                    var frequencyFailure: Throwable? = null
-                    val frequencyAudit = Thread({
-                        try { timed("frequency",log) { fiveGhz(log,verifyRoute=false) } }
-                        catch (failure: Throwable) { frequencyFailure = failure }
-                    }, "hotspot-frequency-audit").apply { isDaemon = true; start() }
-                    timed("local_route_firewall",log) { firewall(log) }
-                    timed("policy_ready",log) { localOnly(log,refresh=true) }
-                    frequencyAudit.join()
-                    frequencyFailure?.let { throw it }
-                }
-                HotspotProbeAction.PREPARE -> {
-                    prepareLocalTraffic(log)
-                    prepare(packageName,output,args.getOrNull(4)?.takeUnless { it=="-" },log)
-                    fiveGhz(log,verifyRoute=false)
-                    firewall(log)
-                }
-                HotspotProbeAction.RESUME_LOCAL_ONLY -> {
-                    firewall(log)
-                    localOnly(log,refresh=true)
-                }
-                HotspotProbeAction.EARLY_AP_5GHZ ->
-                    earlyAp(packageName, output, args.getOrNull(4), true, log)
+                HotspotProbeAction.PREPARE -> prepare(log)
+                HotspotProbeAction.START -> start(log)
                 HotspotProbeAction.FIREWALL -> firewall(log)
                 HotspotProbeAction.STATUS -> status(log)
                 HotspotProbeAction.STOP -> stop(log)
-                HotspotProbeAction.STOP_OWNED -> stopOwned(output,token,log)
-                HotspotProbeAction.RELEASE -> removeFirewall(log)
             }
-            log("localOnly=timing phase=helper_total elapsedMs=${android.os.SystemClock.elapsedRealtime()-helperEntered}")
+            log("localOnly=timing phase=helper_total elapsedMs=${SystemClock.elapsedRealtime() - helperEntered}")
             write(output, lines, "OK")
         } catch (failure: Throwable) {
-            if(deferred && !prewarmCompleted) log("localOnly=prewarm_failed_without_execution")
-            val interrupted=runCatching {
-                val preparing=args.getOrNull(0) in listOf("PREPARE","PREPARE_LOCAL_ONLY")
-                val saved=org.json.JSONObject(File(checkNotNull(output).parentFile,"pioneer-wireless-hotspot.json").readText())
-                val manager=wifi()
-                preparing && saved.getString("token")==args.getOrNull(3) &&
-                    saved.getString("boot")==File("/proc/sys/kernel/random/boot_id").readText().trim() &&
-                    saved.optBoolean("created") && saved.optBoolean("creationStarted") &&
-                    !saved.optBoolean("creationRejected") && apState(manager)==11 &&
-                    (manager.javaClass.getMethod("getWifiEnabledState").invoke(manager) as Int) in 2..3
-            }.getOrDefault(false)
+            log("ERROR ${failure.javaClass.simpleName}: ${failure.message}")
             log("localOnly=failure cause=${failure.javaClass.simpleName}:${failure.message} at=${failure.stackTrace.take(4).joinToString(" <- ")}")
-            if(interrupted)log("ERROR AP_START_INTERRUPTED: owned hotspot lost while station Wi-Fi resumed; original=${failure.javaClass.simpleName}:${failure.message}")
-            else log("ERROR ${failure.javaClass.simpleName}: ${failure.message}")
-            if (output != null) runCatching { write(output, lines, "ERROR") }
-        } finally {
-            // Preserve bounded diagnostic evidence even when IPC returns a confirmed
-            // failure and retires its scratch file. This is never a command channel.
-            if (output != null && args.getOrNull(0) in setOf("EARLY_AP", "EARLY_AP_5GHZ")) runCatching {
-                val trace = File(output.parentFile, "probe-early-ap-last.txt")
-                val temp = File(output.parentFile, "probe-early-ap-last.txt.tmp")
-                val boot = File("/proc/sys/kernel/random/boot_id").readText().trim()
-                val text = ("TRACE_BOOT bootId=$boot\n" + lines.joinToString("\n") + "\n").take(60_000)
-                temp.writeText(text)
-                Os.chmod(temp.path, 384)
-                Os.chown(temp.path, Os.stat(output.parentFile!!.path).st_uid, -1)
-                check(temp.renameTo(trace)) { "Cannot publish early AP trace" }
-            }
-            operationChannel?.close()
+            if (output.parentFile?.exists() == true) runCatching { write(output, lines, "ERROR") }
         }
     }
 
-    private inline fun timed(phase: String, log: (String) -> Unit, action: () -> Unit) {
-        val start=android.os.SystemClock.elapsedRealtime()
+    private inline fun <T> timed(phase: String, log: (String) -> Unit, action: () -> T): T {
+        val start = SystemClock.elapsedRealtime()
         var complete = false
-        try { action(); complete = true } finally {
-            val elapsed = android.os.SystemClock.elapsedRealtime()-start
-            log("localOnly=timing phase=$phase elapsedMs=$elapsed")
-            metric(phase,elapsed,if(complete) "complete" else "failed",log)
-        }
-    }
-
-    private inline fun metric(phase: String, millis: Long, result: String, log: (String) -> Unit) {
-        log("DIPLAY_METRIC phase=$phase durationMs=${millis.coerceAtLeast(0)} result=$result")
-    }
-
-    private fun awaitExit(worker: java.lang.Process, timeoutMs: Long): Boolean {
-        val deadline=android.os.SystemClock.elapsedRealtime()+timeoutMs
-        do {
-            if(runCatching { worker.exitValue();true }.getOrDefault(false)) return true
-            Thread.sleep(10)
-        } while(android.os.SystemClock.elapsedRealtime()<deadline)
-        return false
-    }
-
-    private fun prepare(packageName: String, output: File, gatePath: String?, log: (String) -> Unit) {
-        check(apState(wifi())==11) { "Vehicle AP state changed before preparation" }
-        val readySocket=Supplicant.open(log) ?: error("Wi-Fi control service is not ready")
-        try { check(readySocket.command("PING")=="PONG") { "Wi-Fi control service did not confirm readiness" } }
-        finally { readySocket.close() }
-        log("localOnly=wifi_ready supplicant=responsive")
-        if(gatePath==null) { verifyCreation(output,leaseToken,requestStart=true);start(packageName,log);return }
-        val binary=File(gatePath)
-        val owner=Os.stat(output.parentFile!!.path).st_uid
-        val info=Os.lstat(binary.path)
-        check(info.st_uid==owner && android.system.OsConstants.S_ISREG(info.st_mode) && info.st_nlink==1L)
-        val result=File(output.path+".gate")
-        val cancel=File(output.path+".gate.cancel")
-        val worker=ProcessBuilder(binary.path,result.path,cancel.path,owner.toString())
-            .redirectErrorStream(true).start()
         try {
-            val end=android.os.SystemClock.elapsedRealtime()+2500
-            while(!result.exists() || result.readText().startsWith("state=ARMED").not()) {
-                checkCancelled()
-                if(runCatching { worker.exitValue();true }.getOrDefault(false)) break
-                if(android.os.SystemClock.elapsedRealtime()>=end) break
-                Thread.sleep(10)
-            }
-            if(result.isFile && result.readText().startsWith("state=ARMED")) {
-                verifyCreation(output,leaseToken,requestStart=true)
-                start(packageName,log)
-            } else {
-                cancel.writeText("cancel")
-                check(awaitExit(worker,3000)) { "AP gate detach not confirmed" }
-                check(!result.isFile || !result.readText().contains("DETACH_UNCONFIRMED")) { "AP gate detach not confirmed" }
-                verifyCreation(output,leaseToken,requestStart=true)
-                start(packageName,log)
-            }
+            val result = action()
+            complete = true
+            return result
         } finally {
-            cancel.writeText("cancel")
-            if(!awaitExit(worker,3000)) {
-                worker.destroy()
-                check(awaitExit(worker,3000)) { "AP gate did not stop" }
-            }
-            val state=if(result.isFile) result.readText() else "no result"
-            val receipt=File(output.parentFile,"pioneer-ap-first-select-last.txt")
-            receipt.writeText(state)
-            Os.chmod(receipt.path,384)
-            Os.chown(receipt.path,owner,owner)
-            log("localOnly=firstSelectGate "+state.replace("\n"," "))
-            check(!state.contains("DETACH_UNCONFIRMED")) { "AP gate detach not confirmed" }
-            result.delete();cancel.delete()
+            val elapsed = SystemClock.elapsedRealtime() - start
+            log("localOnly=timing phase=$phase elapsedMs=$elapsed")
+            log("DIPLAY_METRIC phase=$phase durationMs=${elapsed.coerceAtLeast(0)} result=${if (complete) "complete" else "failed"}")
         }
     }
 
-    /** Observe only the system's first AP creation; never submit framework START/STOP. */
-    private fun observeFirstFiveGhz(output: File, gatePath: String?, requireOemApEnabling: Boolean, log: (String) -> Unit) {
-        val manager = wifi()
-        if (requireOemApEnabling && readOemWifiMode() != 2) {
-            log("localOnly=systemFirstSelectGate state=SKIP_MODE")
-            return
-        }
-        val initialState = apState(manager)
-        if (initialState == 13 || (requireOemApEnabling && initialState != 12)) {
-            log("localOnly=systemFirstSelectGate state=MISSED apState=$initialState frameworkStartCalls=0")
-            return
-        }
-        require(gatePath != null && gatePath != "-")
-        val binary=File(gatePath)
-        val owner=Os.stat(output.parentFile!!.path).st_uid
-        val info=Os.lstat(binary.path)
-        check(info.st_uid==owner && android.system.OsConstants.S_ISREG(info.st_mode) && info.st_nlink==1L)
-        val result=File(output.path+".gate")
-        val cancel=File(output.path+".gate.cancel")
-        val journal = earlyApJournal(output)
-        check(!journal.hasPending()) { "FIRST_SELECT_GATE_UNKNOWN boot_pending_no_replay" }
-        journal.markPending()
-        val nativeWindow = if (requireOemApEnabling) 12_000L else 60_000L
-        val worker = try {
-            ProcessBuilder(binary.path,result.path,cancel.path,owner.toString(),nativeWindow.toString())
-                .redirectErrorStream(true).start()
-        } catch (failure: java.io.IOException) {
-            journal.clear()
+    // ---------------------------------------------------------------- actions
+
+    /**
+     * Early, radio-free preparation: copy the config where the `wifi` user running hostapd can
+     * read it, then install the bcm1 ACCEPT rules and register bcm1 as a local network in a
+     * detached shell so the 2–5 s cold-boot cost overlaps with the rest of the connection setup.
+     */
+    private fun prepare(log: (String) -> Unit) {
+        checkCancelled()
+        awaitPreviousSession(log)
+        check(File(runDir, "hostapd.conf").isFile) { "hostapd.conf has not been written by the app" }
+        timed("prepare", log) { checkOk(sh(prepareHeadCommand(), 20), "prepare") }
+        checkCancelled()
+        launchDetached(prepareTailCommand())
+        log("localOnly=prepare head ready; firewall/ndc registration scheduled")
+    }
+
+    private fun start(log: (String) -> Unit) {
+        try {
+            startInternal(log)
+        } catch (failure: Throwable) {
+            // The app may already be gone, so its OwnedPioneerHotspot.finally cannot send STOP.
+            // Clean up synchronously through the supervised runner (ignoring cancellation) so no
+            // detached cleaner can race the next retry after this failure is reported.
+            runCatching { checkOk(sh(stopCommand(), 30, cancellable = false), "failure cleanup") }
+                .onFailure { log("localOnly=start failure cleanup failed: ${it.message}") }
+            log("localOnly=start failed; cleanup complete")
             throw failure
         }
-        try {
-            log("localOnly=DIRECT_5GHZ_GATE begin frameworkStartCalls=0 frameworkStopCalls=0")
-            val end = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(nativeWindow + 5_000)
-            while(!awaitExit(worker,100)) {
-                checkCancelled()
-                val state = apState(manager)
-                if (state == 13 || (requireOemApEnabling && state != 12) || System.nanoTime() >= end) break
-            }
-        } finally {
-            cancel.writeText("cancel")
-            if(!awaitExit(worker,3000)) {
-                worker.destroy()
-                check(awaitExit(worker,3000)) { "FIRST_SELECT_GATE_UNKNOWN child_not_reaped" }
-            }
-            val receipt = if (result.isFile) result.readText() else ""
-            check(receipt.startsWith("state=") && !receipt.contains("DETACH_UNCONFIRMED")) {
-                "FIRST_SELECT_GATE_UNKNOWN detach_unconfirmed"
-            }
-            journal.clear()
-            val saved=File(output.parentFile,"probe-system-ap-first-select-last.txt")
-            saved.writeText(receipt);Os.chmod(saved.path,384);Os.chown(saved.path,owner,owner)
-            log("localOnly=systemFirstSelectGate "+receipt.replace("\n"," "))
-            result.delete();cancel.delete()
-        }
     }
 
-    private fun earlyApJournal(output: File, boot: String = File("/proc/sys/kernel/random/boot_id").readText().trim()): EarlyApStartup.Journal {
-        val journalFile = File(output.parentFile, "pioneer-early-ap.json")
-        fun persist(pending: Boolean) {
-            saveCreationState(journalFile, org.json.JSONObject().put("boot", boot).put("pending", pending))
-            val directory = Os.open(output.parentFile!!.path, android.system.OsConstants.O_RDONLY, 0)
-            try { Os.fsync(directory) } finally { Os.close(directory) }
-        }
-        return object : EarlyApStartup.Journal {
-            override fun hasPending(): Boolean {
-                if (!journalFile.exists()) return false
-                return runCatching {
-                    val saved = org.json.JSONObject(journalFile.readText())
-                    saved.getString("boot") == boot && saved.getBoolean("pending")
-                }.getOrDefault(true)
-            }
-            override fun markPending() = persist(true)
-            override fun clear() = persist(false)
-        }
-    }
-
-    private val oemDataType by lazy { Class.forName("jp.pioneer.ceam.DataManager.DataManager") }
-    private val getOemData by lazy {
-        oemDataType.getMethod("GetDataInfo", String::class.java, ByteArray::class.java, java.lang.Integer::class.java)
-    }
-    private fun oemDataManager() = oemDataType.getMethod("getInstance").invoke(null)
-
-    private fun readOemWifiMode(): Int {
-        val value = ByteArray(1)
-        // JNI mutates this size; never use the shared Integer.valueOf cache.
-        val size = java.lang.Integer::class.java.getConstructor(Integer.TYPE).newInstance(1)
-        val rc = (getOemData.invoke(oemDataManager(), "7##2#1#FAL#P#T003#0000000039", value, size) as Number).toInt()
-        check(rc == 0 && (size as Number).toInt() == 1) { "OEM mode read failed rc=$rc" }
-        return value[0].toInt() and 255
-    }
-
-    private fun earlyAp(packageName: String, output: File, gatePath: String?, direct: Boolean, log: (String) -> Unit) {
-        val boot = File("/proc/sys/kernel/random/boot_id").readText().trim()
-        val owner = Os.stat(output.parentFile!!.path).st_uid
-        val journal = earlyApJournal(output, boot)
-        val savedReceipt = File(output.parentFile, "probe-system-ap-first-select-last.txt")
-        fun receipt(text: String) {
-            FileOutputStream(savedReceipt).use { it.write(text.toByteArray()); it.fd.sync() }
-            Os.chmod(savedReceipt.path, 384); Os.chown(savedReceipt.path, owner, owner)
-            log("localOnly=systemFirstSelectGate " + text.replace("\n", " "))
-        }
-        // Publish this attempt's NOT_ARMED before config preflight can return early
-        // to follow the OEM AP. Preserve evidence for an unresolved pending operation.
-        // The coordinator still checks pending before launching any native child.
-        if (direct && !journal.hasPending()) receipt("state=NOT_ARMED\n")
-        val manager = wifi()
-        fun mayLoadConfig(): Boolean {
-            checkCancelled()
-            check(!journal.hasPending()) { "EARLY_AP_COMPLETION_UNKNOWN config_pending_no_replay" }
-            check(com.shilapi.xcertplay.pioneer.PioneerRootHotspotService.earlyStartAllowed()) { "EARLY_AP_USER_DISABLED" }
-            check(readOemWifiMode() == 2) { "EARLY_AP_DEFERRED_POLICY OEM mode must be 2; no takeover" }
-            val sta = manager.javaClass.getMethod("getWifiEnabledState").invoke(manager) as Int
-            if (apState(manager) != 11) return false
-            check(sta == 1) { "EARLY_AP_DEFERRED_STA_ACTIVE state=$sta; no config load" }
-            return true
-        }
-        // This firmware deliberately leaves WifiApConfigStore empty until the OEM
-        // Settings recovery worker loads it. Starting earlier with null config fails
-        // before any supplicant frequency command (observed on vehicle 2026-11-17).
-        fun configPhase(name: String) = log("localOnly=EARLY_AP phase=$name monoMs=${android.os.SystemClock.elapsedRealtime()} bootId=$boot")
-        val configRead = Class.forName("android.net.wifi.IWifiManager").getMethod("getWifiApConfiguration")
-        if (apState(manager) == 11 && configRead.invoke(manager) == null) {
-            if (mayLoadConfig()) {
-                configPhase("config_missing")
-                fun savedValue(key: String, capacity: Int): String {
-                    val value = ByteArray(capacity)
-                    val size = java.lang.Integer::class.java.getConstructor(Integer.TYPE).newInstance(capacity)
-                    val rc = (getOemData.invoke(oemDataManager(), key, value, size) as Number).toInt()
-                    val count = value[0].toInt() and 255
-                    check(rc == 0 && count in 1 until capacity && (size as Number).toInt() == count + 1) {
-                        "EARLY_AP_CONFIG_UNAVAILABLE configLoadCalls=0 frameworkStartCalls=0 OEM stored value not ready"
-                    }
-                    return String(value, 1, count, Charsets.UTF_8).also {
-                        check(it.toByteArray(Charsets.UTF_8).size == count) { "EARLY_AP_CONFIG_UNAVAILABLE configLoadCalls=0 frameworkStartCalls=0 invalid UTF8" }
-                    }
-                }
-                // Validate existing values first: never let the vendor loader generate a
-                // default SSID/password when its persistent OEM values are unavailable.
-                val ssid = savedValue("7##2#1#FAL#P#T027#0000000460", 33)
-                val psk = savedValue("7##2#1#FAL#P#T027#0000000461", 64)
-                check(psk.toByteArray(Charsets.UTF_8).size in 8..63) { "EARLY_AP_CONFIG_UNAVAILABLE configLoadCalls=0 frameworkStartCalls=0 invalid stored key" }
-                if (mayLoadConfig() && configRead.invoke(manager) == null) {
-                    val load = Class.forName("android.net.wifi.IWifiManager").getMethod("loadApConfiguration")
-                    var loadInvoked = false
-                    var followExisting = false
-                    fun clearConfigJournal() {
-                        try { journal.clear() }
-                        catch (failure: Throwable) {
-                            throw EarlyApStartup.Unknown("config_journal_clear_unconfirmed", failure)
-                        }
-                    }
-                    try {
-                        journal.markPending()
-                        checkCancelled()
-                        check(com.shilapi.xcertplay.pioneer.PioneerRootHotspotService.earlyStartAllowed()) { "EARLY_AP_USER_DISABLED" }
-                        // fsync can take time. Re-read policy, STA, cache, then AP so
-                        // an OEM startup during durable IO is followed, never overwritten.
-                        val mode = readOemWifiMode()
-                        val sta = manager.javaClass.getMethod("getWifiEnabledState").invoke(manager) as Int
-                        val cachedConfig = configRead.invoke(manager)
-                        val ap = apState(manager)
-                        check(mode == 2) { "EARLY_AP_DEFERRED_POLICY OEM mode must be 2; no config load" }
-                        if (ap in setOf(12, 13) || cachedConfig != null) {
-                            followExisting = ap in setOf(12, 13)
-                            configPhase("config_load_skipped ap=$ap cachedConfig=${cachedConfig != null} configLoadCalls=0")
-                        } else {
-                            check(ap == 11) { "AP changed before config load state=$ap; no config load" }
-                            check(sta == 1) { "EARLY_AP_DEFERRED_STA_ACTIVE state=$sta; no config load" }
-                            checkCancelled()
-                            check(com.shilapi.xcertplay.pioneer.PioneerRootHotspotService.earlyStartAllowed()) { "EARLY_AP_USER_DISABLED" }
-                            configPhase("config_load_requested")
-                            loadInvoked = true // Binder may accept the call before throwing.
-                            load.invoke(manager)
-                            val loaded = configRead.invoke(manager) as? WifiConfiguration
-                            check(loaded != null && loaded.SSID == ssid && loaded.preSharedKey == psk) {
-                                "OEM configuration load readback mismatch"
-                            }
-                        }
-                    } catch (failure: Throwable) {
-                        if (loadInvoked) throw EarlyApStartup.Unknown("config_load_unconfirmed", failure)
-                        // No load/START was issued. Retire only this operation's pending
-                        // journal before propagating cancellation, user OFF or policy change.
-                        try { clearConfigJournal() }
-                        catch (clearFailure: Throwable) {
-                            clearFailure.addSuppressed(failure)
-                            throw clearFailure
-                        }
-                        throw failure
-                    }
-                    clearConfigJournal()
-                    configPhase(if (loadInvoked) "config_loaded" else "config_follow_existing")
-                    // Do not let a later coordinator sample of AP11 turn an observed
-                    // OEM startup into our START with an unpopulated config store.
-                    if (followExisting) return
-                }
-            }
-        }
-        val connectivity = connectivity()
-        val method = connectivity.javaClass.methods.firstOrNull {
-            it.name == "startTethering" && it.parameterTypes.contentEquals(arrayOf(
-                Integer.TYPE, ResultReceiver::class.java, java.lang.Boolean.TYPE))
-        } ?: connectivity.javaClass.methods.firstOrNull {
-            it.name == "startTethering" && it.parameterTypes.contentEquals(arrayOf(
-                Integer.TYPE, ResultReceiver::class.java, java.lang.Boolean.TYPE, String::class.java))
-        } ?: error("Verified IConnectivityManager.startTethering overload missing")
-        EarlyApStartup(
-            journal = journal,
-            sample = {
-                val sta = manager.javaClass.getMethod("getWifiEnabledState").invoke(manager) as Int
-                EarlyApStartup.Sample(apState(manager), sta)
-            },
-            mode = ::readOemWifiMode,
-            clock = { android.os.SystemClock.elapsedRealtime() }, pause = { Thread.sleep(it) },
-            checkCurrent = ::checkCancelled,
-            startAllowed = { com.shilapi.xcertplay.pioneer.PioneerRootHotspotService.earlyStartAllowed() },
-            gate = { earlyGate(output, gatePath, owner, ::receipt) },
-            start = { notify ->
-                val productLease = File(output.parentFile, "pioneer-wireless-hotspot.json")
-                if (productLease.isFile) {
-                    // The production caller must persist ownership before invoking the
-                    // framework. The standalone probe has no production lease.
-                    verifyCreation(output, leaseToken, requestStart = true)
-                    val directory = Os.open(output.parentFile!!.path, android.system.OsConstants.O_RDONLY, 0)
-                    try { Os.fsync(directory) } finally { Os.close(directory) }
-                }
-                val receiver = object : ResultReceiver(null) {
-                    override fun onReceiveResult(resultCode: Int, resultData: android.os.Bundle?) { notify(resultCode) }
-                }
-                if (method.parameterTypes.size == 3) method.invoke(connectivity, 0, receiver, false)
-                else method.invoke(connectivity, 0, receiver, false, packageName)
-            },
-            phase = { phase ->
-                val name = phase.substringBefore(' ')
-                val extra = phase.substringAfter(' ', "")
-                log("localOnly=EARLY_AP phase=$name monoMs=${android.os.SystemClock.elapsedRealtime()} bootId=$boot" +
-                    if (extra.isEmpty()) "" else " $extra")
-            },
-        ).run(direct)
-    }
-
-    /** Lifecycle owned by the same lane as START and the boot journal, including cancellation. */
-    private fun earlyGate(output: File, gatePath: String?, owner: Int, receipt: (String) -> Unit): EarlyApStartup.Gate =
-        object : EarlyApStartup.Gate {
-            private val result = File(output.path + ".gate")
-            private val cancel = File(output.path + ".gate.cancel")
-            private var child: java.lang.Process? = null
-            override fun arm(): Boolean {
-                require(gatePath != null && gatePath != "-") { "Missing first-select native gate" }
-                val binary = File(gatePath)
-                val info = Os.lstat(binary.path)
-                check(info.st_uid == owner && android.system.OsConstants.S_ISREG(info.st_mode) && info.st_nlink == 1L)
-                try {
-                    child = ProcessBuilder(binary.path, result.path, cancel.path, owner.toString(), "60000")
-                        .redirectErrorStream(true).start()
-                } catch (failure: Throwable) {
-                    throw EarlyApStartup.Unknown("FIRST_SELECT_GATE_UNKNOWN spawn_unconfirmed", failure)
-                }
-                val until = android.os.SystemClock.elapsedRealtime() + 2500
-                while (android.os.SystemClock.elapsedRealtime() < until) {
-                    checkCancelled()
-                    val state = if (result.isFile) result.readText().lineSequence().firstOrNull() else null
-                    if (state == "state=ARMED" && !exitedEarlyGate()) return true
-                    if (exitedEarlyGate()) return false
-                    Thread.sleep(10)
-                }
-                return false
-            }
-            private fun exitedEarlyGate(): Boolean = child?.let {
-                runCatching { it.exitValue(); true }.getOrDefault(false)
-            } ?: true
-            override fun close() {
-                val worker = child ?: return
-                var interrupted = Thread.interrupted()
-                var cleanupFailure: Throwable? = null
-                fun awaitBounded(millis: Long) {
-                    val until = android.os.SystemClock.elapsedRealtime() + millis
-                    while (!exitedEarlyGate() && android.os.SystemClock.elapsedRealtime() < until) {
-                        try { Thread.sleep(10) } catch (_: InterruptedException) { interrupted = true }
-                    }
-                }
-                try {
-                    // Even a failed cancel-file write must still lead to termination/reaping.
-                    try { cancel.writeText("cancel") } catch (failure: Throwable) { cleanupFailure = failure }
-                    awaitBounded(3000)
-                    if (!exitedEarlyGate()) {
-                        try { worker.destroy() } catch (failure: Throwable) { cleanupFailure = failure }
-                        awaitBounded(3000)
-                    }
-                    val text = if (result.isFile) result.readText() else "state=NO_RECEIPT\n"
-                    val state = text.lineSequence().firstOrNull()?.removePrefix("state=")
-                    // Every native finish() writes one terminal state AFTER detach. ARMED,
-                    // absent/torn output and a forcibly terminated tracer cannot prove detach.
-                    val terminal = state in setOf("OUTPUT_OWNER_FAILED", "SIGNAL_MASK_FAILED", "CANCELLED",
-                        "THREAD_NOT_VERIFIED", "SEIZE_UNAVAILABLE", "INTERRUPT_FAILED", "STOP_UNCONFIRMED",
-                        "MEMORY_UNAVAILABLE", "RESUME_FAILED", "REGISTERS_UNAVAILABLE", "SEND_UNCONFIRMED",
-                        "APPLIED", "CONTROL_REJECTED", "SIGNAL_DURING_BARRIER", "UNEXPECTED_STOP", "TRACE_FAILED", "NO_MATCH")
-                    val confirmed = exitedEarlyGate() && terminal && cleanupFailure == null
-                    receipt(if (confirmed) text else "state=DETACH_UNCONFIRMED\nFIRST_SELECT_GATE_UNKNOWN\n" + text)
-                    check(confirmed) { "FIRST_SELECT_GATE_UNKNOWN native_exit_or_detach_unconfirmed" }
-                    result.delete(); cancel.delete()
-                } finally {
-                    runCatching { worker.inputStream.close() }; runCatching { worker.errorStream.close() }
-                    runCatching { worker.outputStream.close() }
-                    if (interrupted) Thread.currentThread().interrupt()
-                }
-            }
-        }
-
-    private fun verifyCreation(output: File, token: String, requestStart: Boolean) {
+    private fun startInternal(log: (String) -> Unit) {
         checkCancelled()
-        val journal=File(output.parentFile,"pioneer-wireless-hotspot.json")
-        val saved=org.json.JSONObject(journal.readText())
-        check(saved.getString("token")==token && saved.getBoolean("created") &&
-            saved.getString("boot")==File("/proc/sys/kernel/random/boot_id").readText().trim()) {
-            "Hotspot creation lease is no longer current"
+        // A live PREPARE marker is already radio-free readiness; avoid another wait/probe
+        // round-trip and go straight to interface creation. Without one, prepare first.
+        if (!preparedForCurrentLease()) prepare(log)
+        // Claim the lease before starting hostapd. The detached serve script checks this exact
+        // boot_id:token pair before launching DHCP, so a late serve from a cancelled attempt
+        // cannot attach to a newer app socket; STOP/recovery can also see that a start began.
+        checkOk(sh(claimSessionCommand(), 5), "session_claim")
+        timed("iface_up", log) {
+            checkOk(sh("i=0; while [ ! -e $NET/$WLAN ]; do [ \$i -lt 60 ] || exit 1; sleep 0.1; i=\$((i+1)); done; sleep 0.2", 10), "wait wlan0")
+            checkOk(sh(ifaceUpCommand(), 15), "iface_up")
         }
-        if(apState(wifi())!=11) {
-            saved.put("creationRejected",true)
-            saveCreationState(journal,saved)
-            error("Vehicle hotspot changed before creation; ownership not acquired")
-        }
-        if(requestStart) {
-            saved.put("creationStarted",true)
-            saveCreationState(journal,saved)
-        }
-    }
-
-    private fun saveCreationState(journal: File, state: org.json.JSONObject) {
-        val temp=File(journal.path+".tmp")
-        // The app writes this same temp path; delete any stale file so an interrupted
-        // root write cannot block either side with a foreign owner.
-        check(temp.delete() || !temp.exists()) { "Stale hotspot creation temp cannot be removed" }
-        FileOutputStream(temp).use { it.write(state.toString().toByteArray());it.fd.sync() }
-        Os.chmod(temp.path,384);Os.chown(temp.path,Os.stat(journal.parentFile!!.path).st_uid,-1)
-        check(temp.renameTo(journal)) { "Cannot persist hotspot creation state" }
-    }
-
-    private fun processStart(pid: Int): String = File("/proc/$pid/stat").readText()
-        .substringAfterLast(") ").split(' ')[19]
-
-    private fun start(packageName: String, log: (String) -> Unit, warmSta: Boolean = true) {
-        val wifi = wifi()
-        log("apState before=${apState(wifi)}")
-        if (apState(wifi) == 13) {
-            log("AP already enabled; do not enable STA or restart tethering")
-            return
-        }
-        // 此固件上 FAILED(14) 是粘滞态：stopTethering 不一定能清掉（实测停在 14），
-        // 但 WiFi 就绪时 startTethering 可直接 14→12→13（2026-11-11 实车验证）。
-        // 因此恢复性停止只做尽力而为，随后无条件发起 startTethering。
-        if (apState(wifi) == 14) {
-            log("apState=FAILED(14); 尽力恢复性停止（失败不阻断启动）")
-            runCatching { stop(log) }.onFailure { log("恢复性停止未生效: ${it.message}") }
-        }
-        // 开机早期 WiFi 可能处于关闭状态（startTethering 会失败落回 14）：先确保开启并落定。
-        val wifiEnabled = runCatching {
-            wifi.javaClass.getMethod("getWifiEnabledState").invoke(wifi) as Int
-        }.getOrElse { -1 }
-        if (!warmSta) log("AP-only startup: do not request STA enable")
-        if (warmSta && wifiEnabled != 3) {
-            log("WiFi 未启用（enabledState=$wifiEnabled），请求开启并等待落定")
-            // 厂商 WifiManager 的 setWifiEnabled 形态可能与 AOSP 不同：按名字找再调。
-            runCatching {
-                val enable = wifi.javaClass.methods.firstOrNull {
-                    it.name == "setWifiEnabled" && it.parameterTypes.contentEquals(arrayOf(Boolean::class.javaPrimitiveType))
-                } ?: wifi.javaClass.methods.firstOrNull {
-                    it.name == "setWifiEnabled" && it.parameterTypes.contentEquals(arrayOf(String::class.java, Boolean::class.javaPrimitiveType))
-                } ?: error("No verified setWifiEnabled overload")
-                val accepted = if (enable.parameterTypes.size == 1) enable.invoke(wifi, true)
-                    else enable.invoke(wifi, packageName, true)
-                check(accepted != false) { "setWifiEnabled rejected" }
-                "invoked $enable accepted=$accepted"
-            }.onFailure { log("setWifiEnabled 请求失败: ${it.message}") }
-                .onSuccess { log("setWifiEnabled -> $it") }
-            val deadline = android.os.SystemClock.elapsedRealtime() + 30_000
-            var state = wifiEnabled
-            while (state != 3 && android.os.SystemClock.elapsedRealtime() < deadline) {
-                Thread.sleep(500)
-                state = runCatching {
-                    wifi.javaClass.getMethod("getWifiEnabledState").invoke(wifi) as Int
-                }.getOrElse { -1 }
-            }
-            log("WiFi enabledState=$state")
-        }
-        log("apConfig ssid=${apSsid(wifi)}")
-        val connectivity = connectivity()
-        val method = connectivity.javaClass.methods.firstOrNull {
-            it.name == "startTethering" && it.parameterTypes.size == 4 &&
-                it.parameterTypes[0] == Integer.TYPE
-        } ?: connectivity.javaClass.methods.firstOrNull {
-            it.name == "startTethering" && it.parameterTypes.size == 3 &&
-                it.parameterTypes[0] == Integer.TYPE
-        } ?: error("IConnectivityManager.startTethering missing")
-        log("call ${method.name} params=${method.parameterTypes.size} package=$packageName")
-        if (method.parameterTypes.size == 4) {
-            method.invoke(connectivity, 0, ResultReceiver(null), false, packageName)
-        } else {
-            method.invoke(connectivity, 0, ResultReceiver(null), false)
-        }
-        awaitApState(wifi, 13, 60_000, log)
-
-    }
-
-    private fun stopOwned(output: File, token: String, log: (String) -> Unit) {
-        // Read ownership and AP state only AFTER acquiring the cross-process operation lock.
-        // A timed-out PREPARE may have enabled the AP after the app last observed state 11.
-        val saved=org.json.JSONObject(File(output.parentFile,"pioneer-wireless-hotspot.json").readText())
-        check(saved.getString("token")==token && saved.getBoolean("created") &&
-            saved.getString("boot")==File("/proc/sys/kernel/random/boot_id").readText().trim()) { "AP lease identity changed" }
-        if(!HotspotPrewarmAuthorization.mayStopOwnedAp(
-                if(saved.has("creationStarted")) saved.getBoolean("creationStarted") else null,
-                saved.optBoolean("creationRejected"))) {
-            removeFirewall(log)
-            log("localOnly=AP_NOT_ACQUIRED foreign_ap_untouched=true")
-            return
-        }
-        val wifi=wifi()
-        val deadline=android.os.SystemClock.elapsedRealtime()+15000
-        var state=apState(wifi)
-        while(state==10 || state==12) {
-            check(android.os.SystemClock.elapsedRealtime()<deadline) { "Owned AP is still changing state" }
-            Thread.sleep(100);state=apState(wifi)
-        }
-        check(state==11 || state==13) { "Owned AP state unconfirmed" }
-        if(state==13) {
-            val iface=java.net.NetworkInterface.getByName("bcm1")
-            val mac=iface?.hardwareAddress?.joinToString(":") { "%02X".format(it.toInt() and 255) }
-            check(apSsid(wifi)==saved.getString("ssid") && iface!=null &&
-                (saved.optInt("index")==0 || iface.index==saved.getInt("index")) &&
-                (saved.optString("mac").isEmpty() || mac==saved.getString("mac"))) { "Owned AP identity changed; not stopping it" }
-            stop(log)
-        } else removeFirewall(log)
-        check(apState(wifi)==11) { "Owned AP stop unconfirmed" }
-    }
-
-    private fun stop(log: (String) -> Unit) {
-        val connectivity = connectivity()
-        val method = connectivity.javaClass.methods.firstOrNull {
-            it.name == "stopTethering" && it.parameterTypes.size == 1 &&
-                it.parameterTypes[0] == Integer.TYPE
-        }
-        if (method != null) {
-            log("call stopTethering type=0")
-            runCatching { method.invoke(connectivity, 0) }
-                .onFailure { log("stopTethering failed: ${it.message}") }
-        } else {
-            log("stopTethering(int) missing; fallback setWifiApEnabled(false)")
-        }
-        val wifi = wifi()
-        if (apState(wifi) != 11) {
-            runCatching {
-                Class.forName("android.net.wifi.IWifiManager")
-                    .getMethod("setWifiApEnabled", WifiConfiguration::class.java, Boolean::class.javaPrimitiveType)
-                    .invoke(wifi, null, false)
-                log("fallback setWifiApEnabled(false) invoked")
-            }.onFailure { log("fallback setWifiApEnabled failed: ${it.message}") }
-        }
-        awaitApState(wifi, 11, 8_000, log)
-        log("apState after=${apState(wifi)}")
-        removeFirewall(log)
-    }
-
-    private fun fiveGhz(log: (String) -> Unit, verifyRoute: Boolean = true) {
+        // The detached supervisor owns the whole radio lifetime: it binds DHCP, connects back
+        // to the app, and only then launches hostapd. It stays alive waiting for DHCP, so
+        // whenever hostapd is up the supervisor is already there to tear it down when the app
+        // socket closes—even if this root process or the app dies mid-start.
         checkCancelled()
-        val iface = requireApInterface(log)
-        check(apState(wifi()) == 13) { "厂商热点未启用" }
-        var supplicant = Supplicant.open(log) ?: error("supplicant socket unavailable")
-        try {
-            var before = supplicant.command("IFNAME=$iface STATUS")
-            val initialDeadline=android.os.SystemClock.elapsedRealtime()+30_000
-            while(!before.contains("mode=AP") || !before.contains("wpa_state=COMPLETED")) {
-                checkCancelled()
-                check(android.os.SystemClock.elapsedRealtime()<initialDeadline) { "Vehicle AP supplicant did not become ready" }
-                Thread.sleep(100)
-                before=supplicant.command("IFNAME=$iface STATUS")
-            }
-            log("AP before=$before")
-            check(before.lineSequence().any { it == "key_mgmt=WPA2-PSK" || it == "key_mgmt=WPA-PSK" }) { "Vehicle AP is not PSK secured" }
-            if (isFiveGhz(before)) { if(verifyRoute) ensureApRoute(iface,log); log("AP already reports 5GHz; kernel frequency requires independent audit"); return }
-            checkCancelled()
-            check(supplicant.command("IFNAME=$iface SET_NETWORK 0 frequency 5") == "OK")
-            // SELECT on an already running AP does not restart the radio. A disable/enable cycle
-            // is required. This firmware may take longer than a control-socket timeout to stop AP.
-            try { log("AP disable=${supplicant.command("IFNAME=$iface DISABLE_NETWORK 0")}") }
-            catch (failure: java.io.IOException) { log("AP disable reply timeout; reopen socket and verify state (${failure.javaClass.simpleName})") }
-            supplicant.close()
-            supplicant = Supplicant.open(log) ?: error("cannot reopen supplicant socket")
-            val deadline = android.os.SystemClock.elapsedRealtime() + 30_000
-            var idle = false
-            while (android.os.SystemClock.elapsedRealtime() < deadline) {
-                checkCancelled()
-                val state = supplicant.command("IFNAME=$iface STATUS")
-                if (state.lineSequence().any { it == "wpa_state=DISCONNECTED" || it == "wpa_state=INACTIVE" }) { idle = true; break }
-                Thread.sleep(500)
-            }
-            check(idle) { "AP未停止；不继续修改频率" }
-            checkCancelled()
-            check(supplicant.command("IFNAME=$iface SET_NETWORK 0 frequency 5") == "OK")
-            check(supplicant.command("IFNAME=$iface ENABLE_NETWORK 0") == "OK")
-            check(supplicant.command("IFNAME=$iface SELECT_NETWORK 0") == "OK")
-            var current = supplicant.command("IFNAME=$iface STATUS")
-            val readyDeadline=android.os.SystemClock.elapsedRealtime()+30_000
-            while(!current.contains("mode=AP") || !current.contains("wpa_state=COMPLETED") || !isFiveGhz(current)) {
-                checkCancelled()
-                check(android.os.SystemClock.elapsedRealtime()<readyDeadline) { "Vehicle 5GHz AP did not become ready" }
-                Thread.sleep(100)
-                current=supplicant.command("IFNAME=$iface STATUS")
-            }
-            log("AP after=$current")
-            check(current.contains("mode=AP") && current.contains("wpa_state=COMPLETED") && isFiveGhz(current)) {
-                "AP未报告5GHz；以实际状态为准"
-            }
-            if(verifyRoute) ensureApRoute(iface,log)
-            log("5GHz AP supplicant verified; exact hardware channel requires independent nl80211 audit")
-        } finally { supplicant.close() }
-    }
-
-    private fun ensureApRoute(iface: String, log: (String) -> Unit) {
-        check(iface == "bcm1") { "unsupported AP interface" }
-        fun checkedOutput(output: String): String {
-            check(output.endsWith("\n[exit=0]") && !output.contains("[OUTPUT_TRUNCATED]")) {
-                "AP route command failed or output truncated"
-            }
-            return output.removeSuffix("\n[exit=0]")
+        timed("serve", log) {
+            check(File(runDir, "hostapd.conf").isFile) { "hostapd.conf missing" }
+            launchDetached(serveCommand())
         }
-        var addressOutput = ""
-        var routeOutput = ""
-        timed("firewall_address_route_query",log) {
-            val separator = "\n__DIPLAY_AP_ADDRESS_ROUTE_SPLIT__\n"
-            val output = checkedOutput(sh("ip -4 addr show dev $iface && " +
-                "printf '\\n__DIPLAY_AP_ADDRESS_ROUTE_SPLIT__\\n' && ip -4 route show table local_network"))
-            val sections = output.split(separator)
-            check(sections.size == 2) { "AP address/route separator missing or duplicated" }
-            addressOutput = sections[0]
-            routeOutput = sections[1]
-        }
-        val address = Regex("inet ([0-9.]+)/([0-9]+)").find(addressOutput)
-            ?: error("AP缺少IPv4地址")
-        val bytes = java.net.InetAddress.getByName(address.groupValues[1]).address
-        val bits = address.groupValues[2].toInt()
-        check(bytes.size == 4 && bits in 8..30) { "unsupported AP subnet" }
-        val host = bytes.fold(0L) { value, byte -> (value shl 8) or (byte.toLong() and 255) }
-        val network = host and ((0xffffffffL shl (32-bits)) and 0xffffffffL)
-        val prefix = (3 downTo 0).joinToString(".") { ((network ushr (it*8)) and 255).toString() } + "/$bits"
-        val expected = "$prefix dev $iface"
-        if (!routeOutput.contains(expected)) {
-            timed("firewall_route_repair",log) {
-                log("恢复频段切换时丢失的AP本地路由 prefix=$prefix iface=$iface")
-                log(checkedOutput(sh("/system/bin/ndc network route add local $iface $prefix")))
-                check(checkedOutput(sh("ip -4 route show table local_network")).contains(expected)) { "AP本地路由恢复失败" }
-            }
-        }
-        log("AP本地网络路由已核实 $expected")
+        timed("hostapd", log) { checkOk(sh(awaitServeCommand(), 5), "hostapd_start") }
+        checkCancelled()
+        var wide = false
+        timed("widen", log) { wide = sh(widenCommand(), 25).endsWith("[exit=0]") }
+        if (!wide) timed("address_up", log) { checkOk(sh(addressUpCommand(), 15), "address_up") }
+        checkOk(sh(onAirCommand(), 10), "on_air")
+        log("localOnly=hotspot started interface=$IFACE address=$ADDRESS channel=149 band=5ghz")
     }
 
     private fun firewall(log: (String) -> Unit) {
         checkCancelled()
-        val iface = requireApInterface(log)
-        log("AP interface=$iface")
-        ensureApRoute(iface,log)
-        // OEM startup may reset its chains: recheck before publishing network readiness.
-        allowLocalTraffic(iface,log)
-    }
-
-    private fun prepareLocalTraffic(log: (String) -> Unit) {
-        checkCancelled()
-        try {
-            allowLocalTraffic("bcm1",log)
-        } catch(failure: Exception) {
-            // A cold system can create the vendor chains only when tethering starts.
-            // Keep the original post-start install/verification as the mandatory barrier.
-            // Any partial early insertion still belongs to this journaled lease.
-            checkCancelled()
-            log("AP early CARNET preparation deferred; mandatory post-start verification retained: ${failure.javaClass.simpleName}")
-        }
-    }
-
-    private fun allowLocalTraffic(iface: String, log: (String) -> Unit) {
-        checkCancelled()
-        check(iface == "bcm1") { "unsupported AP interface" }
-        // Interface-name matches do not need an existing interface or IP address. Install
-        // before SoftAP starts so saved-network clients can immediately exchange DHCP.
-        val checks=listOf("/system/bin/iptables", "/system/bin/ip6tables").flatMap { binary ->
-            listOf("CARNET_IN", "CARNET_OUT").map { chain ->
-                val direction=if(chain=="CARNET_IN") "-i" else "-o"
-                "$binary -w -t filter -C $chain $direction $iface " +
-                    "-m comment --comment $ruleTag-$chain -j ACCEPT"
-            }
-        }
-        // Batch process launches; verify every rule even when an insertion appeared successful.
-        timed("firewall_rule_batch",log) {
-            localBatch(checks.map { check -> "($check || ${check.replace(" -C "," -I ")})" }+checks)
-        }
-        log("AP CARNET firewall verified families=IPv4,IPv6 interface=$iface")
-    }
-
-    private fun localRuleSnapshot(): Map<Pair<String,String>,String> {
-        val keys=PioneerLocalOnlyPolicy.rules().map { it.binary to it.chain }.distinct()
-        val command=keys.mapIndexed { index,(binary,chain) ->
-            "printf '\\n__DIPLAY_AP_CHAIN_${index}__\\n'; $binary -w -t filter -S $chain || exit 1"
-        }.joinToString("\n")
-        return PioneerLocalOnlyPolicy.splitChainListings(sh(command),keys)
-    }
-
-    private fun tagged(rule: PioneerLocalOnlyPolicy.Rule, snapshot: Map<Pair<String,String>,String>) =
-        PioneerLocalOnlyPolicy.taggedRulePresent(snapshot.getValue(rule.binary to rule.chain),rule,ruleTag)
-
-    private fun localBatch(commands: List<String>) {
-        if(commands.isEmpty()) return
-        // Fixed, token-validated commands. One shell launch avoids a JVM thread/process
-        // round trip for every rule; && stops at the first failed kernel operation.
-        check(sh(commands.joinToString(" && ")).endsWith("[exit=0]")) { "AP local-only rule batch failed; recovery record retained" }
-    }
-
-    private fun localOnly(log: (String) -> Unit, refresh: Boolean) {
-        checkCancelled()
-        val before=localRuleSnapshot()
-        val reuse=refresh && PioneerLocalOnlyPolicy.initialRulesAtFront(before,ruleTag)
-        val rules=PioneerLocalOnlyPolicy.rules().map { if(refresh && !reuse) it.copy(id=it.id+"-ready") else it }
-        if(reuse) log("localOnly=initial_rules_reused precedence=verified")
-        val add=rules.filter { !tagged(it,before) }.map { it.command("-I",ruleTag) }
-        localBatch(add+rules.map { it.command("-C",ruleTag) })
-        checkCancelled()
-        // Both sets enforce the same restrictions. Keep the initial set until STOP_OWNED /
-        // RELEASE, which already remove both tags. No extra root process, stale cleanup
-        // worker or rule-deletion round trips on the connection's critical path.
-        if(refresh) log("localOnly=initial_rules_retained cleanup=lease_release")
-        log("localOnly=ENFORCED scope=bcm1 forwarding=REJECT dnsProxy=REJECT ipv6RA=DROP dhcp=OEM phoneCellular=UNVERIFIED")
-    }
-
-    private fun removeLocalRules(rules: List<PioneerLocalOnlyPolicy.Rule>, log: (String) -> Unit) {
-        val before=localRuleSnapshot()
-        val present=rules.asReversed().filter { tagged(it,before) }
-        if(present.isEmpty()) return
-        localBatch(present.map { it.command("-C",ruleTag) }+present.map { it.command("-D",ruleTag) })
-        val after=localRuleSnapshot()
-        check(present.none { tagged(it,after) }) { "AP local-only cleanup unconfirmed" }
-        log("localOnly=REMOVED rules=${present.size}")
-    }
-
-    private fun removeLocalOnly(log: (String) -> Unit) {
-        val rules=PioneerLocalOnlyPolicy.rules()
-        removeLocalRules(rules+rules.map { it.copy(id=it.id+"-ready") },log)
-    }
-
-    private fun removeFirewall(log: (String) -> Unit) {
-        removeLocalOnly(log)
-        // Match this lease even after the AP interface has disappeared.
-        val iface = "bcm1"
-        for (binary in listOf("/system/bin/iptables", "/system/bin/ip6tables")) {
-            for (chain in listOf("CARNET_IN", "CARNET_OUT")) {
-                val direction = if (chain == "CARNET_IN") "-i" else "-o"
-                val comment = "$ruleTag-$chain"
-                val rule = "$binary -w -t filter -D $chain $direction $iface " +
-                    "-m comment --comment $comment -j ACCEPT"
-                var confirmed=false
-                repeat(3) { attempt ->
-                    if(!confirmed) {
-                        val snapshot=sh("$binary -w -t filter -S")
-                        check(snapshot.endsWith("[exit=0]")) { "Vehicle AP firewall cleanup inspection failed: $snapshot" }
-                        if(!snapshot.contains(comment))confirmed=true else {
-                            val removed=sh(rule)
-                            if(!removed.endsWith("[exit=0]"))
-                                log("localOnly=firewall_cleanup_retry chain=$chain attempt=$attempt detail=${removed.replace("\n"," ")}")
-                            val after=sh("$binary -w -t filter -S")
-                            confirmed=after.endsWith("[exit=0]") && !after.contains(comment)
-                            if(!confirmed)Thread.sleep(100)
-                        }
-                    }
-                }
-                check(confirmed) { "Vehicle AP firewall cleanup failed; tagged rule still present: $comment" }
-            }
-        }
+        timed("firewall", log) { checkOk(sh(firewallCommand(), 15), "firewall") }
     }
 
     private fun status(log: (String) -> Unit) {
-        val wifi=wifi()
-        log("apState=${apState(wifi)}")
-        logShell(log,"AP address","ip -4 addr show bcm1")
-        logShell(log,"AP local routes","ip -4 route show table local_network")
-        for(binary in listOf("/system/bin/iptables","/system/bin/ip6tables")) {
-            for(chain in listOf("INPUT","OUTPUT","FORWARD")) {
-                log("localOnly=counters binary=$binary chain=$chain")
-                sh("$binary -w -n -v -x -L $chain").lineSequence().filter { it.contains("$ruleTag-local-") }.forEach { log("localOnly=counter $it") }
-            }
+        timed("status", log) { checkOk(sh(statusCommand(), 10), "status") }
+        log("localOnly=ap ready interface=$IFACE address=$ADDRESS")
+    }
+
+    private fun stop(log: (String) -> Unit) {
+        timed("stop", log) { checkOk(sh(stopCommand(), 30), "stop") }
+        log("localOnly=ap stopped interface=$IFACE")
+    }
+
+    /** Wait for a previous DHCP supervisor; only tear it down when it did not finish by itself. */
+    private fun awaitPreviousSession(log: (String) -> Unit) {
+        timed("wait", log) { sh(waitCommand(), 30) }
+        if (File(runDir, "session").isFile) {
+            timed("stop", log) { checkOk(sh(stopCommand(), 30), "stale session stop") }
         }
     }
 
-    private fun awaitApState(wifi: Any, target: Int, timeoutMillis: Long, log: (String) -> Unit) {
-        val deadline = android.os.SystemClock.elapsedRealtime() + timeoutMillis
-        var last = -1
-        var enablingSeen=false
-        var interruptedSince=0L
-        while (android.os.SystemClock.elapsedRealtime() < deadline) {
-            if(target==13) checkCancelled()
-            val state = runCatching { apState(wifi) }.getOrDefault(-1)
-            if (state != last) {
-                log("apState=$state")
-                last = state
-            }
-            if (state == target) return
-            if(target==13) {
-                if(state==12)enablingSeen=true
-                val stationState=runCatching {
-                    wifi.javaClass.getMethod("getWifiEnabledState").invoke(wifi) as Int
-                }.getOrDefault(-1)
-                // Only fail early after observing our AP startup, followed by AP-off
-                // and normal Wi-Fi returning. Slow AP startup keeps its full timeout.
-                if(enablingSeen && state==11 && stationState in 2..3) {
-                    val now=android.os.SystemClock.elapsedRealtime()
-                    if(interruptedSince==0L)interruptedSince=now
-                    if(now-interruptedSince>=1_000)
-                        error("AP_START_INTERRUPTED: hotspot disabled while station Wi-Fi resumed")
-                } else interruptedSince=0L
-            }
-            Thread.sleep(200)
-        }
-        error("Vehicle AP state did not reach $target; last=$last")
+    /** PREPARE is reusable only for the current boot and random hotspot lease. */
+    private fun preparedForCurrentLease(): Boolean {
+        val boot = runCatching { File(BOOT).readText().trim() }.getOrNull()?.takeIf { it.isNotEmpty() } ?: return false
+        val expected = "$boot:$leaseToken"
+        val laying = runCatching { File(runDir, "laying").takeIf(File::isFile)?.readText()?.trim() }.getOrNull()
+        val laid = runCatching { File(runDir, "laid").takeIf(File::isFile)?.readText()?.trim() }.getOrNull()
+        return laying == expected || (laid == expected && laying == null)
     }
 
-    private fun wifi(): Any = Class.forName("android.net.wifi.IWifiManager\$Stub")
-        .getMethod("asInterface", IBinder::class.java)
-        .invoke(null, service("wifi") ?: error("wifi service missing"))
-        ?: error("wifi interface null")
+    // ---------------------------------------------------------------- fixed commands
 
-    private fun connectivity(): Any = Class.forName("android.net.IConnectivityManager\$Stub")
-        .getMethod("asInterface", IBinder::class.java)
-        .invoke(null, service("connectivity") ?: error("connectivity service missing"))
-        ?: error("connectivity interface null")
-
-    private fun service(name: String): IBinder? = Class.forName("android.os.ServiceManager")
-        .getMethod("getService", String::class.java)
-        .invoke(null, name) as? IBinder
-
-    private fun apState(wifi: Any): Int = Class.forName("android.net.wifi.IWifiManager")
-        .getMethod("getWifiApEnabledState")
-        .invoke(wifi) as Int
-
-    private fun apSsid(wifi: Any): String = runCatching {
-        val config = Class.forName("android.net.wifi.IWifiManager")
-            .getMethod("getWifiApConfiguration")
-            .invoke(wifi) ?: return "null"
-        config.javaClass.getField("SSID").get(config) as? String ?: "?"
-    }.getOrDefault("error")
-
-    private fun requireApInterface(log: (String) -> Unit): String {
-        // This entry point is firmware-gated and must never fall back to a station interface.
-        check(File("/sys/class/net/bcm1").isDirectory) { "bcm1 AP interface not found; start the vendor hotspot first" }
-        log("AP interface present=bcm1")
-        return "bcm1"
+    private fun prepareHeadCommand(): String {
+        val traversable = listOfNotNull(
+            filesDir.parentFile, filesDir, runDir.parentFile, runDir,
+        ).map(File::getPath).distinct().joinToString(" ")
+        return "cd ${runDir.path} || exit 1; B=\$(cat $BOOT); i=0; " +
+            "while [ \$i -lt 80 ]; do case \"\$(cat laying 2>/dev/null)\" in \"\$B:\"*) sleep 0.1; i=\$((i+1));; *) break;; esac; done; " +
+            // Recover an orphaned hostapd left by a killed root helper before launching a new one.
+            "H='[h]ostapd .*${runDir.path}/ap/'; P=\$(pgrep -f \"\$H\"); " +
+            "if [ -n \"\$P\" ]; then kill \$P 2>/dev/null; i=0; while [ -n \"\$(pgrep -f \"\$H\")\" ] && [ \$i -lt 20 ]; do sleep 0.1; i=\$((i+1)); done; fi; " +
+            "/system/bin/wl -i $WLAN scansuppress 0 >/dev/null 2>&1; " +
+            "rm -f addressed laid serve.pid hostapd.launched dhcp.sock.ready; mkdir -p ap || exit 1; " +
+            "cp hostapd.conf ap/hostapd.conf && chown -R wifi:wifi ap && chmod 700 ap && " +
+            // hostapd drops to the wifi user: every directory from the app root to ap/ must
+            // be traversable. File contents stay private to the app (and SELinux policy).
+            "chmod a+x $traversable && printf '%s:%s' \"\$B\" '$leaseToken' > laying"
     }
 
-    private fun isFiveGhz(text: String): Boolean {
-        if (text.contains("5GHz") || text.contains("5 GHz")) return true
-        val freq = Regex("freq=(\\d+)").find(text)?.groupValues?.get(1)?.toIntOrNull()
-        if (freq != null) return freq >= 5_000
-        val channel = Regex("channel\\s+(\\d+)").find(text)?.groupValues?.get(1)?.toIntOrNull()
-        return channel != null && channel > 14
+    /**
+     * Runs detached (not through the process-group runner): heavy iptables/ndc work.
+     *
+     * A leaked tail from a killed app may still be running when a new lease has already
+     * written its own `laying` marker. Every mutation is therefore guarded by this tail's
+     * exact boot_id + token, and `laid` is only written while that lease is still current.
+     */
+    private fun prepareTailCommand(): String =
+        "cd ${runDir.path} || exit 0; E=\"\$(cat $BOOT):$leaseToken\"; umask 022; " +
+            "[ \"\$(cat laying 2>/dev/null)\" = \"\$E\" ] || exit 0; " +
+            "( iptables -w -C INPUT -i $IFACE -j ACCEPT >/dev/null 2>&1 || iptables -w -I INPUT 1 -i $IFACE -j ACCEPT ) && " +
+            "( iptables -w -C OUTPUT -o $IFACE -j ACCEPT >/dev/null 2>&1 || iptables -w -I OUTPUT 1 -o $IFACE -j ACCEPT ) && " +
+            "( ip6tables -w -C INPUT -i $IFACE -j ACCEPT >/dev/null 2>&1 || ip6tables -w -I INPUT 1 -i $IFACE -j ACCEPT ) && " +
+            "( ip6tables -w -C OUTPUT -o $IFACE -j ACCEPT >/dev/null 2>&1 || ip6tables -w -I OUTPUT 1 -o $IFACE -j ACCEPT ) && " +
+            "( ndc network interface add local $IFACE >/dev/null 2>&1 || true ) && " +
+            "if [ \"\$(cat laying 2>/dev/null)\" = \"\$E\" ]; then " +
+            "printf '%s' \"\$E\" > laid; " +
+            "[ \"\$(cat laying 2>/dev/null)\" != \"\$E\" ] || rm -f laying; fi"
+
+    private fun claimSessionCommand(): String =
+        "cd ${runDir.path} || exit 1; rm -f serve.pid hostapd.launched dhcp.sock.ready; " +
+            "printf '%s:%s' \"\$(cat $BOOT)\" '$leaseToken' > session"
+
+    private fun waitCommand(): String =
+        "cd ${runDir.path} || exit 0; B=\$(cat $BOOT); S=\$(cat session 2>/dev/null); i=0; " +
+            "case \"\$S\" in \"\$B:\"*) while [ \"\$(cat session 2>/dev/null)\" = \"\$S\" ] && [ \$i -lt 40 ]; do sleep 0.2; i=\$((i+1)); done;; " +
+            "*-*-*-*-*) rm -f session;; esac; exit 0"
+
+    /** Stop this lease's detached serve shell before teardown, so it cannot race a new lease. */
+    private fun stopServeCommand(): String =
+        "P=\$(cat serve.pid 2>/dev/null); case \"\$P\" in ''|*[!0-9]*) P=0;; esac; " +
+            "case \" \$(pgrep -f '[d]hcp.sock') \" in *\" \$P \"*) " +
+            "kill \$P 2>/dev/null; i=0; while [ -d /proc/\$P ] && [ \$i -lt 20 ]; do sleep 0.1; i=\$((i+1)); done; " +
+            "[ ! -d /proc/\$P ] || kill -9 \$P 2>/dev/null;; esac; "
+
+    private fun stopCommand(): String =
+        "cd ${runDir.path} || exit 1; B=\$(cat $BOOT); " +
+            "i=0; while [ \$i -lt 40 ]; do case \"\$(cat laying 2>/dev/null)\" in \"\$B:\"*) sleep 0.2; i=\$((i+1));; *) break;; esac; done; " +
+            // Stop DHCP and hostapd first. A live serve supervisor observes DHCP exit and runs
+            // its own teardown, so even an interrupted STOP cannot leave hostapd behind.
+            "{ ${downCommand()}; } >/dev/null 2>&1; " +
+            "P=\$(cat serve.pid 2>/dev/null); case \"\$P\" in ''|*[!0-9]*) P=0;; esac; i=0; " +
+            "if [ \$P -gt 1 ]; then while [ -d /proc/\$P ] && [ \$i -lt 40 ]; do sleep 0.05; i=\$((i+1)); done; fi; " +
+            stopServeCommand() +
+            "{ ${downCommand()}; } >/dev/null 2>&1; " +
+            "rm -f session addressed laying laid serve.pid hostapd.launched dhcp.sock.ready"
+
+    private fun downCommand(): String =
+        "H='[h]ostapd .*${runDir.path}/ap/'; kill \$(pgrep -f \"\$H\") 2>/dev/null; " +
+            "kill \$(pidof pioneer-dhcp) 2>/dev/null; i=0; " +
+            "while [ -n \"\$(pgrep -f \"\$H\")\" ] && [ \$i -lt 20 ]; do sleep 0.1; i=\$((i+1)); done; " +
+            "while iptables -w -D INPUT -i $IFACE -j ACCEPT 2>/dev/null; do :; done; " +
+            "while iptables -w -D OUTPUT -o $IFACE -j ACCEPT 2>/dev/null; do :; done; " +
+            "while ip6tables -w -D INPUT -i $IFACE -j ACCEPT 2>/dev/null; do :; done; " +
+            "while ip6tables -w -D OUTPUT -o $IFACE -j ACCEPT 2>/dev/null; do :; done; " +
+            "ndc network route remove local $IFACE 192.168.50.0/24 2>/dev/null; ndc network route remove local $IFACE fe80::/64 2>/dev/null; " +
+            "ndc network interface remove local $IFACE 2>/dev/null; " +
+            "ifconfig $IFACE 0.0.0.0 2>/dev/null; ifconfig $IFACE down 2>/dev/null; " +
+            "/system/bin/wl -i $WLAN scansuppress 0 >/dev/null 2>&1"
+
+    private fun ifaceUpCommand(): String =
+        "[ -e $NET/$WLAN ] || exit 1; /system/bin/wl -i $WLAN scansuppress 1 >/dev/null 2>&1; " +
+            "if [ ! -e $NET/$IFACE ]; then N=; for f in $NET/wl0.*; do [ -e \$f ] && N=\${f##*/}; done; " +
+            "if [ -z \"\$N\" ]; then /system/bin/wl -i $WLAN interface_create ap >/dev/null 2>&1; " +
+            "i=0; while [ -z \"\$N\" ] && [ \$i -lt 20 ]; do sleep 0.1; i=\$((i+1)); for f in $NET/wl0.*; do [ -e \$f ] && N=\${f##*/}; done; done; fi; " +
+            "[ -n \"\$N\" ] || exit 1; ip link set \$N down; ip link set \$N name $IFACE || exit 1; fi; " +
+            "ifconfig $IFACE down; M=\$(cat $NET/$WLAN/address); ip link set $IFACE address 02:\${M#*:}; [ -e $NET/$IFACE ]"
+
+    /**
+     * Keep the literal "hostapd <config>" pair out of the serving shell's own command line:
+     * downCommand finds hostapd with `pgrep -f '[h]ostapd .*<runDir>/ap/'`, and an embedded
+     * literal command would make that pgrep match and kill the supervisor shell itself.
+     */
+    private fun hostapdCommand(): String =
+        "HP=/system/bin/hw/hostapd; CF=${runDir.path}/ap/hostapd.conf; \$HP -B \$CF >/dev/null 2>&1"
+
+    private fun laidCommand(): String =
+        "B=\$(cat $BOOT); E=\"\$B:$leaseToken\"; i=0; " +
+            "while [ \"\$(cat laying 2>/dev/null)\" = \"\$E\" ] && " +
+            "[ \"\$(cat laid 2>/dev/null)\" != \"\$E\" ] && [ \$i -lt 100 ]; do sleep 0.1; i=\$((i+1)); done; " +
+            "[ \"\$(cat laid 2>/dev/null)\" = \"\$E\" ]"
+
+    private fun routesCommand(): String =
+        "${laidCommand()} && ifconfig $IFACE $ADDRESS netmask 255.255.255.0 up && " +
+            "( ip -4 route show table local_network 2>/dev/null | grep -q '192.168.50.0/24 dev $IFACE' || " +
+            "ndc network route add local $IFACE 192.168.50.0/24 ) && " +
+            "( ip -6 route show table local_network 2>/dev/null | grep -q 'fe80::/64 dev $IFACE' || " +
+            "ndc network route add local $IFACE fe80::/64 )"
+
+    private fun onAirCommand(): String =
+        "i=0; while [ \"\$(cat $NET/$IFACE/operstate 2>/dev/null)\" != up ]; do [ \$i -lt 30 ] || exit 1; sleep 0.1; i=\$((i+1)); done"
+
+    /**
+     * Hostapd starts at 20 MHz; once it is on air, widen to 40 MHz (149l = 149 + 153) and assign
+     * the AP address/routes in parallel. WIDEN can fail (no 40 MHz) without breaking the hotspot:
+     * the caller then runs ADDRESS_UP separately.
+     */
+    private fun widenCommand(): String =
+        "cd ${runDir.path} || exit 1; ( ${routesCommand()} && touch addressed ) >/dev/null 2>&1 & B=\$!; ${onAirCommand()}; " +
+            "W=\"/system/bin/wl -i $IFACE\"; { \$W bss down; \$W chanspec 149l; \$W bss up; } >/dev/null 2>&1; " +
+            "\$W chanspec | grep -q 149l; R=\$?; wait \$B || R=1; exit \$R"
+
+    private fun addressUpCommand(): String =
+        "cd ${runDir.path} || exit 1; if [ -e addressed ]; then rm -f addressed; else ${routesCommand()}; fi"
+
+    /** Wait until the detached supervisor has connected DHCP to the app and launched hostapd. */
+    private fun awaitServeCommand(): String =
+        "cd ${runDir.path} || exit 1; B=\$(cat $BOOT); E=\"\$B:$leaseToken\"; i=0; " +
+            "while [ \$i -lt 200 ]; do " +
+            "if [ \"\$(cat hostapd.launched 2>/dev/null)\" = \"\$E\" ]; then P=\$(cat serve.pid 2>/dev/null); " +
+            "case \"\$P\" in ''|*[!0-9]*) ;; *) kill -0 \$P 2>/dev/null && exit 0;; esac; fi; " +
+            "P=\$(cat serve.pid 2>/dev/null); case \"\$P\" in ''|*[!0-9]*) ;; *) kill -0 \$P 2>/dev/null || exit 1;; esac; " +
+            "sleep 0.02; i=\$((i+1)); done; exit 1"
+
+    /**
+     * Runs detached: DHCP keeps running while the app is alive, then tears hostapd down.
+     * The same supervisor also launches hostapd, so there is never a hostapd without an
+     * app-socket owner. The session marker is claimed by START and checked before every step;
+     * a late script from a cancelled attempt therefore exits without touching a newer lease.
+     */
+    private fun serveCommand(): String =
+        "cd ${runDir.path} || exit 1; B=\$(cat $BOOT); E=\"\$B:$leaseToken\"; P=\$\$; " +
+            "[ \"\$(cat session 2>/dev/null)\" = \"\$E\" ] || exit 0; " +
+            "rm -f dhcp.sock.ready hostapd.launched; " +
+            "printf '%s' \"\$P\" > serve.pid; " +
+            "[ \"\$(cat session 2>/dev/null)\" = \"\$E\" ] || { " +
+            "[ \"\$(cat serve.pid 2>/dev/null)\" != \"\$P\" ] || rm -f serve.pid; exit 0; }; " +
+            "${dhcpBinary.path} $IFACE $ADDRESS $FIRST $POOL $LEASE_SECONDS ${runDir.path}/dhcp.sock >/dev/null 2>&1 & D=\$!; " +
+            "i=0; while [ ! -e dhcp.sock.ready ] && kill -0 \$D 2>/dev/null && [ \"\$(cat session 2>/dev/null)\" = \"\$E\" ] && [ \$i -lt 150 ]; do sleep 0.02; i=\$((i+1)); done; " +
+            "if [ ! -e dhcp.sock.ready ] || ! kill -0 \$D 2>/dev/null || [ \"\$(cat session 2>/dev/null)\" != \"\$E\" ]; then " +
+            "kill \$D 2>/dev/null; wait \$D 2>/dev/null; " +
+            "if [ \"\$(cat session 2>/dev/null)\" = \"\$E\" ]; then { ${downCommand()}; } >/dev/null 2>&1; rm -f session addressed laying laid serve.pid hostapd.launched dhcp.sock.ready; " +
+            "else [ \"\$(cat serve.pid 2>/dev/null)\" != \"\$P\" ] || rm -f serve.pid hostapd.launched dhcp.sock.ready; fi; exit 0; fi; " +
+            "${hostapdCommand()}; H=\$?; " +
+            "if [ \$H -ne 0 ]; then kill \$D 2>/dev/null; wait \$D 2>/dev/null; " +
+            "if [ \"\$(cat session 2>/dev/null)\" = \"\$E\" ]; then { ${downCommand()}; } >/dev/null 2>&1; rm -f session addressed laying laid serve.pid hostapd.launched dhcp.sock.ready; " +
+            "else [ \"\$(cat serve.pid 2>/dev/null)\" != \"\$P\" ] || rm -f serve.pid hostapd.launched dhcp.sock.ready; fi; exit 1; fi; " +
+            "printf '%s' \"\$E\" > hostapd.launched; " +
+            "wait \$D; " +
+            "if [ \"\$(cat session 2>/dev/null)\" = \"\$E\" ]; then " +
+            "{ ${downCommand()}; } >/dev/null 2>&1; rm -f session addressed laying laid serve.pid hostapd.launched dhcp.sock.ready; " +
+            "else [ \"\$(cat serve.pid 2>/dev/null)\" != \"\$P\" ] || rm -f serve.pid hostapd.launched dhcp.sock.ready; fi"
+
+    private fun firewallCommand(): String =
+        "( iptables -w -C INPUT -i $IFACE -j ACCEPT >/dev/null 2>&1 || iptables -w -I INPUT 1 -i $IFACE -j ACCEPT ); " +
+            "( iptables -w -C OUTPUT -o $IFACE -j ACCEPT >/dev/null 2>&1 || iptables -w -I OUTPUT 1 -o $IFACE -j ACCEPT ); " +
+            "( ip6tables -w -C INPUT -i $IFACE -j ACCEPT >/dev/null 2>&1 || ip6tables -w -I INPUT 1 -i $IFACE -j ACCEPT ); " +
+            "( ip6tables -w -C OUTPUT -o $IFACE -j ACCEPT >/dev/null 2>&1 || ip6tables -w -I OUTPUT 1 -o $IFACE -j ACCEPT ); " +
+            "ndc network interface add local $IFACE >/dev/null 2>&1 || true; " +
+            "ifconfig $IFACE | grep -q '$ADDRESS' || ifconfig $IFACE $ADDRESS netmask 255.255.255.0 up; " +
+            "ip -4 route show table local_network 2>/dev/null | grep -q '192.168.50.0/24 dev $IFACE' || ndc network route add local $IFACE 192.168.50.0/24 >/dev/null 2>&1; " +
+            "iptables -w -C INPUT -i $IFACE -j ACCEPT >/dev/null 2>&1 && " +
+            "iptables -w -C OUTPUT -o $IFACE -j ACCEPT >/dev/null 2>&1 && " +
+            "ip6tables -w -C INPUT -i $IFACE -j ACCEPT >/dev/null 2>&1 && " +
+            "ip6tables -w -C OUTPUT -o $IFACE -j ACCEPT >/dev/null 2>&1 && " +
+            "ifconfig $IFACE | grep -q '$ADDRESS' && ip -4 route show table local_network 2>/dev/null | grep -q '192.168.50.0/24 dev $IFACE'"
+
+    private fun statusCommand(): String =
+        "[ -e $NET/$IFACE ] && [ \"\$(cat $NET/$IFACE/operstate 2>/dev/null)\" = up ] && " +
+            "[ -n \"\$(pgrep -f '[h]ostapd .*${runDir.path}/ap/')\" ] && ifconfig $IFACE | grep -q '$ADDRESS'"
+
+    // ---------------------------------------------------------------- plumbing
+
+    private fun checkOk(text: String, what: String) {
+        check(text.trimEnd().endsWith("[exit=0]")) { "$what failed: ${text.trim().takeLast(400)}" }
     }
 
-    private fun logShell(log: (String) -> Unit, label: String, command: String) {
-        log("### $label")
-        log("$ $command")
-        log(sh(command))
+    private fun launchDetached(script: String) {
+        ProcessBuilder("/system/bin/sh", "-c", script)
+            .redirectInput(ProcessBuilder.Redirect.from(File("/dev/null")))
+            .redirectOutput(ProcessBuilder.Redirect.to(File("/dev/null")))
+            .redirectErrorStream(true)
+            .start()
     }
 
-    private fun sh(command: String, timeoutSeconds: Long = 12): String {
+    private fun sh(command: String, timeoutSeconds: Long = 12, cancellable: Boolean = true): String {
         // The supervisor kills and reaps the entire process group on timeout/cancellation.
-        // Keep the operation lock until it exits, including when a killed kernel task takes
-        // time to unwind. The app's outer request deadline remains bounded and keeps its journal.
+        val cancelPath = if (cancellable) cancellation?.path ?: "-" else "-"
         val process = ProcessBuilder(commandRunner.path, (timeoutSeconds * 1000).toString(),
-            cancellation?.path ?: "-", "/system/bin/sh", command, commandGuard.path, Process.myPid().toString())
+            cancelPath, "/system/bin/sh", command, commandGuard.path, Process.myPid().toString())
             .redirectErrorStream(true).start()
         val text = StringBuilder()
         var truncated = false
@@ -1106,51 +471,13 @@ object HotspotProbeHelper {
         val text = lines.joinToString("\n") + "\nRESULT: $result\n"
         val temp = File(output.path + ".tmp")
         FileOutputStream(temp).use { it.write(text.toByteArray(Charsets.UTF_8)) }
-        runCatching { Os.chmod(temp.path, 0x180) } // 0600
+        runCatching { android.system.Os.chmod(temp.path, 0x180) }
         if (!temp.renameTo(output)) {
             FileOutputStream(output).use { it.write(text.toByteArray(Charsets.UTF_8)) }
         }
-        runCatching { Os.chmod(output.path, 0x180); Os.chown(output.path, output.parentFile!!.let { Os.stat(it.path).st_uid }, -1) }
-    }
-
-    private class Supplicant private constructor(private val socket: LocalSocket, private val log: (String) -> Unit) {
-        private val input = socket.inputStream
-        private val output = socket.outputStream
-
-        fun command(command: String): String {
-            checkCancelled()
-            output.write(command.toByteArray(Charsets.UTF_8))
-            output.flush()
-            val buffer = ByteArray(8192)
-            val count = input.read(buffer)
-            check(count > 0) { "supplicant returned no response" }
-            return String(buffer, 0, count, Charsets.UTF_8).trim()
-        }
-
-        fun close() = runCatching { socket.close() }
-
-        companion object {
-            fun open(log: (String) -> Unit): Supplicant? {
-                val candidates = listOf(
-                    Triple("/data/misc/wifi/sockets/wpa_wlan0_cmd", LocalSocketAddress.Namespace.FILESYSTEM, "fs:wpa_wlan0_cmd"),
-                    Triple("/data/misc/wifi/sockets/wpa_wlan0", LocalSocketAddress.Namespace.FILESYSTEM, "fs:wpa_wlan0"),
-                    Triple("wpa_wlan0_cmd", LocalSocketAddress.Namespace.ABSTRACT, "abstract:wpa_wlan0_cmd"),
-                    Triple("wpa_wlan0", LocalSocketAddress.Namespace.ABSTRACT, "abstract:wpa_wlan0"),
-                )
-                for ((name, namespace, label) in candidates) {
-                    try {
-                        val socket = LocalSocket(LocalSocket.SOCKET_DGRAM)
-                        socket.bind(LocalSocketAddress("btprobe-ap-${android.os.Process.myPid()}-${System.nanoTime()}", LocalSocketAddress.Namespace.ABSTRACT))
-                        socket.connect(LocalSocketAddress(name, namespace))
-                        socket.soTimeout = 10_000
-                        log("supplicant socket=$label")
-                        return Supplicant(socket, log)
-                    } catch (failure: Throwable) {
-                        log("supplicant socket $label failed ${failure.javaClass.simpleName}: ${failure.message}")
-                    }
-                }
-                return null
-            }
+        runCatching {
+            android.system.Os.chmod(output.path, 0x180)
+            android.system.Os.chown(output.path, output.parentFile!!.let { android.system.Os.stat(it.path).st_uid }, -1)
         }
     }
 }

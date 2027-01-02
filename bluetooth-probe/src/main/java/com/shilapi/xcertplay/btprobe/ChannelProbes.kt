@@ -83,7 +83,13 @@ object ChannelProbes {
     }
 
     fun hotspotNetworkAvailable(context: Context): Boolean = runCatching {
-        sampleSystemAp(context).let { it.apState == 13 && it.interfaceReady }
+        val systemApReady = sampleSystemAp(context).let { it.apState == 13 && it.interfaceReady }
+        val vehicleApReady = java.net.NetworkInterface.getByName("bcm1")
+            ?.takeIf { it.isUp }
+            ?.let { iface -> java.util.Collections.list(iface.inetAddresses).any {
+                it is java.net.Inet4Address && it.hostAddress == "192.168.50.1"
+            } } == true
+        systemApReady || vehicleApReady
     }.getOrDefault(false)
 
     private fun acceptedRootCancellation(context: Context, cancelled: () -> Boolean): () -> Boolean = {
@@ -657,11 +663,11 @@ object ChannelProbes {
                 }
                     .getOrElse { failureText("START", it) })
                 checkActive()
-                val state = HotspotArbitrationProbe.apState(context)
-                if (state == 13) {
+                if (hotspotNetworkAvailable(context)) {
                     up = true
                     break
                 }
+                val state = HotspotArbitrationProbe.apState(context)
                 appendLine("AP 未就绪（状态=${HotspotArbitrationProbe.apStateName(state)}）")
                 if (attempt < 4) {
                     appendLine("等待 ${retryDelaysMs[attempt - 1] / 1000} 秒后重试")
@@ -677,7 +683,7 @@ object ChannelProbes {
                 appendLine(radio.getOrElse { failureText("FIVE_GHZ", it) })
                 checkActive()
                 HotspotArbitrationProbe.lastSequenceReady = firewall.isSuccess && radio.isSuccess &&
-                    HotspotArbitrationProbe.apState(context) == 13
+                    hotspotNetworkAvailable(context)
             } else {
                 appendLine("热点 4 次仍未就绪，放弃（由 DiPlay 自身或用户侧恢复）")
             }
