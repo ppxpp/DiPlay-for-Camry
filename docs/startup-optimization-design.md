@@ -67,7 +67,7 @@ flowchart TD
 ## 三、连接建立详细流程（CarPlayController）
 
 > 图例：`-->` 串行；同一 subgraph 内的分支为**并行**；`-.->` 依赖/等待。
-> 无线场景下最耗时的是**热点启动（真正拉起 AP）**，热点跨会话常驻（见 3.0），只有首次或需要重启时才付这个成本。热点 lane 预热（`HOTSPOT_WARM`）不碰射频、只做类加载，因此在连接开始的第一时间发起（请求内部先等 root READY），其余步骤与它并行；真正 `HOTSPOT` 在 `startWirelessHotspot()` 才发。
+> 无线场景下最耗时的是**热点启动（真正拉起 AP）**，热点跨会话常驻（见 3.0），只有首次或需要重启时才付这个成本。新方案按 camryplay 的先锋车机实测路线：**绕开系统 SoftApManager/Tethering/wpa_supplicant，自己在 `bcm1` 上起 hostapd，并用随包的 `pioneer-dhcp` 发地址**（5GHz 信道 149 一次起完，20MHz 起播后再用 `wl chanspec 149l` 切 40MHz）。热点预热（`PREPARE`）在连接开始的第一时间发起，只写 hostapd 配置、放行 `bcm1`、`ndc` 登记本地网络并清理上次中断残留的扫描抑制（重活放后台），不启动 AP、不切信道；真正 `START` 在 `startWirelessHotspot()` 才发。
 > MFI 只走 **LOCAL 离线证书**（加载本地文件 + 本地签名，无硬件、无 USB、无网络），毫秒级、不是关键路径：不需要与热点并行，也不产生任何 USB 权限要求。
 > 无线分支与热点并行的还有：`bindVpn()`、蓝牙 bootstrap 的 BT 连接 + `Iap2Session.openWireless`（不等 SSID / 不等 MFi）；SSID 到达后 `authenticate` 与 `attachWireless` + Bonjour 并行，`StartSession` 前才汇合。
 
@@ -78,7 +78,7 @@ flowchart TD
     START --> LOC
 
     subgraph P1 ["发起连接时立刻并行"]
-        PREWARM["① 后台线程：热点 lane 预热（HOTSPOT_WARM，最先发起，不碰射频）<br/>PioneerVehicleHotspot.prewarm()<br/>请求内部先等 root READY；仅无线，有线跳过"]
+        PREWARM["① 后台线程：热点早准备 PREPARE（不拉 AP/不切频：写 hostapd.conf + 放行 bcm1 + ndc 登记 + 清理残留扫描抑制，最先发起）<br/>PioneerVehicleHotspot.prewarm()<br/>请求内部先等 root READY；仅无线，有线跳过"]
         CFG["② 构建配置 + 创建 CarPlayController<br/>createRuntimeConfig / createAirPlayConfig<br/>createMediaSink / createMediaEngine<br/>（轻量对象装配，不创建 codec）"]
         LOC["③ 后台线程：locationProvider.start()<br/>（仅 locationReportingEnabled；不阻塞连接主链）"]
     end
@@ -92,7 +92,7 @@ flowchart TD
         CLOSEW --> ROOT["（先锋）ROOT: PioneerRootSession.ready()"]
         CLOSEW --> VPN["并行：bindVpn()<br/>（attach 前就绪）"]
         ROOT --> BTBOOT["并行线程：蓝牙 bootstrap<br/>PioneerVehicleWireless.connect → Iap2Session.openWireless<br/>（不等 SSID、不等 MFi）→ 等 SSID latch"]
-        ROOT --> HS["startWirelessHotspot()<br/>热点状态检查：AP 已开（state==13）+ bcm1 接口在 → 复用（resume，跳过创建，无需预热；不再比对 SSID/密码）<br/>否则启动：写入固化凭据 + 固定 5GHz（取用 ① 的热点 lane 预热结果）<br/>（PIONEER_VEHICLE / WIFI_P2P / LOCAL_ONLY_HOTSPOT / EXISTING_WIFI / MANUAL）"]
+        ROOT --> HS["startWirelessHotspot()<br/>热点状态检查：bcm1 在且 operstate=up + hostapd 在跑 → 复用（resume：FW 规则 + 轻校验）<br/>否则启动：若预热标记（当前 boot_id + 热点租约 token 匹配的 laying/laid）有效则直接 START，否则 PREPARE（hostapd.conf + 防火墙 + ndc）→ START（写 boot_id:token 的 session → 等 wlan0 → 建/复用 bcm1 → 起连接 app socket 的 pioneer-dhcp/serve 守护 → hostapd 5GHz 20MHz → ON_AIR → 切 40MHz + 地址/路由；仅存在当前 boot_id 的旧 session 标记时才先 STOP）<br/>（PIONEER_VEHICLE；其余模式保留但非先锋路径）"]
         HS -->|SSID latch| BTBOOT
         HS --> HOTREADY["onStatus(HotspotReady) → onStatus(WaitingForPairedIphone)<br/>地址选择 HotspotAddressPolicy"]
         HOTREADY --> ATTACH["onStatus(AttachingNetwork)<br/>attachWireless()：在热点接口绑定 AirPlay TCP listener"]
@@ -125,21 +125,33 @@ flowchart TD
 
 ### 3.0 无线分支的简化要点（新方案）
 
-- **连接结束/失败不关闭热点**：AP 起来后一直保留（`PioneerHotspotRetention` 默认 `RETENTION_NEVER = -1` 永久保留；`activeHotspot.close()` 只是把句柄交回 retention slot，不是停 AP）；去掉定时关闭后 `PioneerHotspotRetentionService` 可删
-- **下一次连接只做「热点状态检查」**：AP 已开（`state == 13`）+ `bcm1` 接口在 → `resume()` 直接复用（`startMode = "retained"`，跳过热点创建）；否则才启动（启动时写入固化凭据并固定 5GHz；不再比对 SSID/密码）
-- 因此**第二次及以后连接完全跳过热点启动**（当前最大耗时项）；**复用命中时不需要 `HOTSPOT_WARM` 预热**（预热只在需要启动 AP 时才有意义）
+- **热点启动改为 hostapd + 自建 DHCP（参考 camryplay）**：不再走系统 Tethering（`IConnectivityManager.startTethering` → SoftApManager → wpa_supplicant AP 模式先按 `frequency 2` 起 2.4G → 再 disable/enable 重起 5G），改为 root helper 在专用虚拟网卡 `bcm1` 上直接起 `/system/bin/hw/hostapd -B`，并用随 APK 打包的 `pioneer-dhcp` 发地址。`bcm1` 通过 `wl -i wlan0 interface_create ap` 创建后**永不删除**（删掉或重复创建会让该芯片卡死约 100 秒）；系统 Wi-Fi（`wlan0`）保持开启不动。
+- **启动时序（单次 5GHz 起播 + 早准备）**：
+  1. `PREPARE`（连接一开始就发，不启动 AP、不切信道，只做一次）：把 app 写好的 `hostapd.conf` 复制到 `wifi` 用户可读的 `run/hotspot/ap/`，后台执行 `iptables/ip6tables` 放行 `bcm1` + `ndc network interface add local bcm1`（冷开机 2–5 秒的活，提前做），把本次 boot_id + 热点租约 token 写入 `laying/laid` 标记；
+  2. `START` 先检查标记：预热已经有效就不重复 `PREPARE`；随后写入 `boot_id + token` 的 `session`，等 `wlan0` 出现（+0.2s，不等 WifiManager 的“已启用”——系统那边固定多睡 1 秒）→ 建/复用 `bcm1` + `wl scansuppress 1` → **先起 `pioneer-dhcp`/serve 守护**：它先绑定 `bcm1` 与 UDP 67，连回 app 的 `LocalSocket` 并写 `dhcp.sock.ready`，确认连接后才由同一个守护拉起 hostapd 并写 `hostapd.launched`（因此不存在“hostapd 已起、负责清理它的守护还没起”的窗口）→ hostapd 按 5GHz/信道 149/**20MHz** 起播（配置不写 `country_code`：该驱动不回信道表更新，写了白等约 5 秒；按 40MHz 直接起会先扫邻居，实测 5 次 0 次成功）→ 等 `operstate=up`（此刻才把 SSID 给手机）→ `wl chanspec 149l` 切 40MHz，同时完成 `192.168.50.1/24` 地址与 `ndc` 路由；
+  3. 复用时只做 `validateReadyLight()` + 重刷防火墙规则 + 重建 `WirelessHotspotInfo`，不重起 AP。
+- **DHCP / 路由 / 流量**：`pioneer-dhcp` 只发地址、掩码、租期，**不发网关和 DNS**——iPhone 继续用蜂窝上网；地址按 MAC 哈希固定（热点重起后手机拿回原地址）。不再需要 `PioneerLocalOnlyPolicy` 的 FORWARD/DNS 拦截规则，也不再依赖系统 dnsmasq。
+- **连接结束/失败不关闭热点**：AP 起来后一直保留（`PioneerHotspotRetention` 默认 `RETENTION_NEVER = -1` 永久保留；`activeHotspot.close()` 只是把句柄交回 retention slot，不是停 AP）；`PioneerHotspotRetentionService` 可删。应用进程死亡时 `LocalSocket` 断开 → `pioneer-dhcp` 退出 → 同一 serve 守护等 DHCP 返回后停 hostapd、撤防火墙/路由并清标记；hostapd 就是由这个守护在前置条件满足后启动的，因此 hostapd 存活期间不存在没有 app socket 宿主的窗口。若死在守护拉起之前，则由 helper 的失败清理或下次启动的幂等恢复兜底。
+- **下一次连接只做「热点状态检查」**：`bcm1` 存在且 `operstate=up` + hostapd 在跑 → `resume()` 直接复用（`startMode = "retained"`，跳过热点创建）；否则才启动（启动时写固化凭据 + 固定 5GHz；不再比对 SSID/密码）
+- 因此**第二次及以后连接完全跳过热点启动**（当前最大耗时项）；**复用命中时不需要预热**（预热只在需要启动 AP 时才有意义）
 - `closeWirelessStack()` 只保留**会话级清理**：AirPlay listener 解绑、Bonjour、iAP2 隧道、watchdog、蓝牙 bootstrap、串口/会话租约、状态位；不碰热点；**冷启动无旧会话时直接跳过**
 - **并行起手**：`bindVpn()` 与热点启动并行（attach 前就绪）；蓝牙 bootstrap 的 BT 连接 + `Iap2Session.openWireless` 不等 SSID / 不等 MFi（与热点启动并行）；SSID 到达后 **authenticate 与 attachWireless + Bonjour 并行**，`StartSession` 前才汇合
 - **热点校验去重**：不再反复 `validateReadyLight()` / `validateReady()`（当前 5 次）——自己刚启动的 AP 不需要再验，复用前做 1 次轻校验、`StartSession` 前做 1 次确认
-- 仍然保留的半成品恢复：上次 `PREPARE` 成功但 `START` 未完成/崩溃（journal、`STOP_OWNED` / `RELEASE`、`reconcileCamryBootHotspot`）——这是「上一轮只做了一半」要收尾，不是「上一轮热点不能复用」
-- 触发重启热点的条件：系统把 AP 关了（`state != 13`）、`bcm1` 接口不在、半成品恢复
+- **连接随时终止 / 进程死亡**：
+  - 前台命令统一经 `pioneer-command-runner` 托管，取消时回收整个进程组；`START` 中途失败时 root helper 忽略取消信号同步执行一次幂等 `STOP`，避免半启动的 hostapd / `scansuppress` 残留；
+  - `PREPARE` 的分离尾任务会捕获自己的 `boot_id + token`，执行前和写回 `laid` 前都校验仍是当前轮次；被旧进程遗留的尾任务即使晚到，也不能清掉新一轮 `laying` 或覆盖 `laid`；
+  - `START` 在拉起 hostapd 前先写入带 `boot_id + token` 的 `session`，并启动与 app socket 绑定的 DHCP/serve 守护；守护在绑定 UDP 67、连上 app socket 并写 `dhcp.sock.ready` 后才拉起 hostapd，随后写 `hostapd.launched` 并等待 DHCP。启动 DHCP 前、拉起 hostapd 前和 DHCP 退出后的自动清理前都校验该归属。`serve.pid` 只记录本租约的 supervisor；`STOP` 先停 DHCP/hostapd（让仍然存活的 serve 守护自行完成幂等清理），确认或回收残留守护后再清理标记，因此即使 `STOP` 自己在中途中止，也不会出现“先杀掉守护、hostapd 还在”的状态，旧 `serve` 也不会延迟拆掉新一轮热点；
+  - app 存活期间正常取消由 `OwnedPioneerHotspot` 关闭 DHCP socket 并执行幂等 `STOP`；app 进程直接被杀死时 socket 断开，`pioneer-dhcp` 退出，父脚本自动 `down`；若死在 `serve` 拉起之前，root helper 的失败清理、`session`/`laying` 标记与下一次 `PREPARE`/`START` 的幂等恢复共同兜底；
+  - 复用 retained AP 期间若连接被取消，不会把原本可用的 AP 误关掉；
+  - 常驻 root 服务的 owner 存活检查为 1 秒；owner 消失时先关闭 IPC、取消活动任务，再在退出前等待 hotspot lane 最多 35 秒完成幂等清理（超过 30 秒的 `STOP` 上限才强制中断）；新 root owner 最多等待 40 秒接管 `owner.lock`，避免旧清理未完成就启动第二轮热点；drain 只由一个线程执行，避免 `LocalServerSocket.close()` 唤醒主线程后重复退出或覆盖 `CLOSED` 状态；活动热点请求自身每 50ms 检查取消，不等 owner 轮询。这样 app 被杀后既不会留下长时间被占用的 root owner，也不会在清理完成前直接退出 root 进程。
+- **设备随时重启**：`session`、`laying`、`laid`、`hostapd.launched` 都绑定 `boot_id`（其中租约类标记还绑定本次 token），`waitCommand` 只等待当前 `boot_id` 的 session；重启后旧标记不会命中，也不会白等旧 session；下次 `PREPARE` 覆盖配置、规则和地址路由，旧 boot 的 iptables/ndc 状态随内核重启消失。`bcm1` 永不删除，hostapd/DHCP/server 进程随重启自然消失，不存在必须人工清理的上一轮热点。
+- **半成品恢复简化**：保留 `session`/`serve.pid`/`wait`/`laying`/`laid` 记号与幂等 `STOP`（终止 serve 与 DHCP、杀 hostapd、撤规则/路由/地址，不删 `bcm1`）；不再需要 `STOP_OWNED` / `RELEASE` / `EarlyApStartup` / `first-select gate` / `PioneerLocalOnlyPolicy` 等重机制
+- 触发重启热点的条件：`bcm1` 接口消失（系统重开 Wi-Fi 时会发生）或 `operstate != up`、hostapd 不在、半成品恢复
 - **SSID / 密码固化 + 固定 5GHz**：
   - 第一次按现有生成规则（`Camry-` + 4 位随机、16 位随机密码）生成，存入 app 私有 prefs（`pioneer-hotspot-credentials`）**固化**；之后永远用这一份，不再重新生成、不再读系统 AP 配置做比对/迁移
-  - 热点状态检查简化为：`getWifiApState() == 13` + `NetworkInterface.getByName("bcm1")` 存在（+ 一次 `radio()` 频段校验 5000–5924MHz）；启动时若 AP 已停（`state == 11`）直接 `setWifiApConfiguration(固化值)` 再启动（固定 5GHz），不先读回
-  - 删除：`PioneerHotspotConfiguration.ensure()` 的读→比对→迁移（`Camery-` → `Camry-`）、`switchManagedBootHotspot()`、`needsSsidMigration()` 的停/启、`reconcileCamryBootHotspot`、`validateReady*` 里的 SSID/密码比对
-  - 5GHz 本来就写死：`HotspotProbeHelper.PREPARE` 的 `fiveGhz()` 已在 supplicant 上 `SET_NETWORK 0 frequency 5`；删掉 band 切换路径，保留一次 `radio()` 校验（5000–5924MHz，失败直接重试）
-  - 车机设置里改过的热点名/密码将被固化值覆盖（不再尊重系统修改）；仍保留半成品恢复（journal / `STOP_OWNED` / `RELEASE`）与一次 `radio()` 频段校验
-- `allowRetention()` / `suppressRetentionForWired()` 只用于区分有线/无线（有线不保留 AP）：保留，逻辑可简化
+  - `PioneerHotspotConfiguration.hostapdConfig()` 直接渲染 hostapd 配置（5GHz ch149 / WPA2-CCMP / `max_num_sta=2` / 不写 `country_code`）
+  - 车机设置里改过的热点名/密码不会再影响 DiPlay 的热点
+- `allowRetention()` / `suppressRetentionForWired()` 只用于区分有线/无线（有线不保留 AP）：保留
 
 ### 3.1 状态值（CarPlayStatus 序列）
 
@@ -294,7 +306,7 @@ Application.onCreate()          ═════ ~10ms
     ConnectionOrchestrator.start() ═══  ← 在 Application 中触发，不依赖 UI
       权限检查                     ═══
       权限齐 → beginConnection()  │                                ═══ 开始建立连接
-                                  │                                ═══ 热点 lane 预热 (HOTSPOT_WARM)
+                                  │                                ═══ 热点早准备 (PREPARE)
   startActivity(StartupActivity)  │  ← 可选：只负责展示进度
                                   │
 StartupActivity.onCreate()       ═════ ~20-30ms（可后到，不影响连接）
@@ -468,7 +480,7 @@ sequenceDiagram
 
 | lane | worker | 承载 | 新方案 |
 |---|---|---|---|
-| `hotspot` | 1（+ CAS 单槽） | `HOTSPOT`、`HOTSPOT_WARM` | **保留**（无线关键路径） |
+| `hotspot` | 1（+ CAS 单槽） | `HOTSPOT`、`HOTSPOT_WARM` | **保留**（无线关键路径；预热现直接走 `HOTSPOT` 的 `PREPARE`） |
 | `init` | 2 | `TASK`：vpn-permission / usb-permission-probe / vpn-firewall | **保留**（无线 VPN、有线 USB 授权） |
 | `callbacks` | 1 | `CALLBACK`（无线串口归属 / 回调修复） | **保留**（无线） |
 | `tools` | 1 | `PROBE`（WIFI_POLICY 等） | **保留**（只留连接需要的 PROBE） |
@@ -486,7 +498,9 @@ root 进程内已有 root 权限 + 多线程（6.4 的 lane 线程池）；子�
 
 | 子进程 | 谁起 | 生命周期 | 新方案 |
 |---|---|---|---|
-| `pioneer-command-runner` + `sh -c`（`ndc` / `iptables` / `ip` / `cmd wifi` 等） | root 进程 hotspot lane | 每条命令一次 | **保留**；优化：合并 `sh()` 命令、减少关键路径命令数 |
+| `pioneer-command-runner` + `sh -c`（`ndc` / `iptables` / `ip` / `wl` / `ifconfig` / hostapd 等） | root 进程 hotspot lane | 每条命令一次 | **保留**；优化：合并 `sh()` 命令、减少关键路径命令数 |
+| `pioneer-dhcp`（C，随 APK 打包） | root 进程 hotspot lane 启动的分离 shell 守护（同一守护随后拉起 hostapd） | 热点存活期间（app 的 LocalSocket 断开即退出并清理 hostapd/规则） | **新增**；替代系统 Tethering 的 dnsmasq |
+| `prepareTail` / `widen` 的并行子任务 | root 进程 hotspot lane 的分离 shell | 每次 `PREPARE`/`START` 数秒 | **新增**；防火墙+ndc 登记与起播并行（不受 `pioneer-command-runner` 进程组回收影响） |
 | `blueforce-callback-repair`（C，读 `/proc`、`ptrace`） | root 进程 CALLBACK lane | 每次审计 / 修复一次 | **保留**（无线串口归属） |
 | `blueforce-host` | **app 进程**（同 UID 独立可执行文件） | 无线连接期间存活 | **保留**；优化：跨会话复用，连接结束不杀 |
 | `IphoneUsbGrantTool` 等 `app_process` 工具 | app 经 adb shell（uid 2000） | 每次一次 | 仅平台需要的场景（如有线 USB 授权）保留 |
@@ -504,7 +518,7 @@ root 进程内已有 root 权限 + 多线程（6.4 的 lane 线程池）；子�
 
 1. **最早发起**：`Application.onCreate()` 第一波后台线程里，与 `DiPlayBootstrap.ensure()` 并行；不等 Activity、不等权限检查、不等配置读取。root READY 是无线链路所有 root 操作（热点 / VPN / 回调 / PROBE）的前置依赖。
 2. **保留 `-Xnodex2oat` + `interpret-only`**：避免 dex2oat 阻塞 READY，不要改回全量 AOT。
-3. **READY 立刻发热点 lane 预热（热点复用命中时不需要）**：`HOTSPOT_WARM` 只做 class load + helper 装载（不碰射频）；它与真正的 `HOTSPOT` 共用单槽，所以预热必须短，不能有任何长任务插进 hotspot lane。
+3. **READY 立刻发 `PREPARE`（热点复用命中时不需要）**：只写 hostapd 配置、放行 `bcm1`、`ndc` 登记并清理上次中断残留的扫描抑制（不启动 AP/不切信道，防火墙/ndc 重活由 helper 放后台）；它与真正的 `HOTSPOT`/`START` 共用单槽，所以预热必须短。
 4. **常驻不重启**：跨 CarPlay 会话复用同一个 root helper，重连不再付 `app_process` 冷启动 + 握手成本。
 5. **减少 root 侧 fork**：热点关键路径每条 `sh()` 一次 fork+exec（几十毫秒级），能合并的合并（已有 `sh("cmd1 && cmd2")` 合并形态），只读探针能移出关键路径的移出。
 6. **root 内不跑连接无关的事**：HUD / 诊断 / ADB / 应用管理全部移除，避免占用 lane、拉长 helper 启动。
@@ -729,8 +743,8 @@ TopBar（常规 54dp / 短屏 40dp，短屏隐藏 slogan，右上只保留版本
 | 默认连接方式生效 | `ConnectionOrchestrator.currentTransport()` | 通过 `DiPlayPreferences.autoConnectWireless()` 解析「上次使用 / 无线 / USB」，设置里选的默认连接方式在下一次启动生效 |
 | MFI 只保留 LOCAL | `pioneer-adapter/.../PioneerRootSessionHelper.java` 及各 MFI 适配层 | 删除 CH341 / I2C / REMOTE 分支及其 USB 授权路径；无线不再申请 USB 权限；设置页对应开关移除 |
 | 无线起手并行化与简化 | `CarPlayController`、`WirelessStartupPolicy`、`ConnectionTasks`、`PioneerVehicleHotspot` / `OwnedPioneerHotspot` | Pioneer 蓝牙拆成 RFCOMM/iAP2 与 SSID 后认证两段并行；`locationProvider.start()` 移后台；bind VPN 不再与 root 握手串行；删除重复 ready 校验；删除 `sys.boot_completed` 等待（`WaitingForSystemBoot` / `SYSTEM_BOOT` / `BOOT_COMPLETED_TIMEOUT` 一并删除） |
-| root 进程裁剪 | `pioneer-adapter/.../PioneerRootSessionHelper.java`、`PioneerRootHotspotService.java` | 只保留 `input / control / init / hotspot / tools / callbacks` 车道；operation 白名单只剩 `HOTSPOT / HOTSPOT_WARM / TASK / CALLBACK / PROBE / CANCEL / PING`；hotspot action 只剩 `PREPARE / PREPARE_LOCAL_ONLY / RESUME_LOCAL_ONLY / EARLY_AP_5GHZ / FIREWALL / STATUS / STOP / STOP_OWNED / RELEASE`；一个常驻 root 进程、多线程，不再为“获取 root / 并发”fork 短命进程（需要可终止性的命令才 fork） |
-| 热点跨会话常驻 + 凭据固化 | `PioneerHotspotRetention`、`OwnedPioneerHotspot`、`PioneerVehicleHotspot`、`PioneerHotspotConfiguration` | 连接结束不关 AP；下一次连接只检查状态并复用；删除 retention 定时关闭 / `PioneerHotspotRetentionService` / `PioneerBootApFrequency`；热点名 / 密码首次按规则生成（`Camry-` + 4 位字母数字、16 位密码）后固化在 app prefs，固定 5 GHz，不再读回系统 AP 配置、不迁移旧 SSID、不尊重车机侧修改 |
+| root 进程裁剪 | `pioneer-adapter/.../PioneerRootSessionHelper.java`、`PioneerRootHotspotService.java` | 只保留 `input / control / init / hotspot / tools / callbacks` 车道；operation 白名单只剩 `HOTSPOT / HOTSPOT_WARM / TASK / CALLBACK / PROBE / CANCEL / PING`；hotspot action 只剩 `PREPARE / START / FIREWALL / STATUS / STOP`（hostapd + 自建 DHCP 路线，已删除 EARLY_AP / LOCAL_ONLY / STOP_OWNED / RELEASE 与 first-select gate）；一个常驻 root 进程、多线程，不再为“获取 root / 并发”fork 短命进程（需要可终止性的命令才 fork） |
+| 热点跨会话常驻 + 凭据固化 + hostapd 自建 AP | `PioneerHotspotRetention`、`OwnedPioneerHotspot`、`PioneerVehicleHotspot`、`PioneerHotspotConfiguration`、`HotspotProbeHelper`、`PioneerDhcpLink`、`pioneer_dhcp.c` | 连接结束不关 AP；下一次连接只检查状态并复用；hostapd 直接在 `bcm1` 上起 5GHz（不经过系统 Tethering/wpa_supplicant），`pioneer-dhcp` 只发地址不发网关/DNS；删除 `EarlyApStartup` / `PioneerLocalOnlyPolicy` / `HotspotPrewarmAuthorization` / `HotspotRequestIdentity` / `pioneer-ap-frequency-gate`；热点名 / 密码首次按规则生成后固化，不再读回系统 AP 配置 |
 
 ### 9.2 尚未完成 / 已知取舍
 
